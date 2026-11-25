@@ -5,7 +5,6 @@ import json
 import logging
 
 import pandas as pd
-from langfuse._client.client import Langfuse as LangfuseClient
 from openai import AzureOpenAI
 from pydantic import BaseModel
 
@@ -13,7 +12,6 @@ from app.config import Settings
 from tests.dataset_config import (
     answerable_questions_source_path,
     generated_answerable_questions_path,
-    langfuse_answerable_dataset_name,
 )
 
 logger = logging.getLogger("assessment-dataset-generator")
@@ -29,12 +27,19 @@ NUMBER_OF_QUESTIONS = 100
 MAX_CHARS_PER_CHUNK = 750_000
 
 
+class SupportingSource(BaseModel):
+    """Source document and its supporting passages selected by the model."""
+
+    document_id: str
+    supporting_sentences: list[str]
+
+
 class QuestionAnswer(BaseModel):
     """Answerable question with ground-truth answer and supporting sentences."""
 
     question: str
     answer: str
-    supporting_sentences: list[str] = []
+    supporting_sources: list[SupportingSource]
 
 
 class QuestionAnswerList(BaseModel):
@@ -72,15 +77,22 @@ def _split_into_chunks(texts: list[str], max_chars: int) -> list[str]:
 
 
 def _generate_from_chunk(
-    text: str, *, client: AzureOpenAI, config: Settings, n_questions: int
+    text: str,
+    *,
+    sources_by_id: dict[str, dict],
+    client: AzureOpenAI,
+    config: Settings,
+    n_questions: int,
 ) -> list[dict]:
     """Call the LLM for a single text chunk."""
     prompt = (
         f"Generate {n_questions} relevant questions and their answers "
-        "based on the provided text. "
+        "based on the provided source documents. "
         "Every answer must be directly supported by the text — do not include questions "
         "whose answers are not present. "
-        "For each answer, also extract the verbatim supporting sentences from the text. "
+        "For each answer, list the supporting sources using only document_id values "
+        "from the provided documents. For each source, extract the verbatim "
+        "supporting sentences from that document. "
         "Return only the structured JSON — no extra commentary."
     )
     completion = client.beta.chat.completions.parse(
@@ -95,20 +107,38 @@ def _generate_from_chunk(
     parsed = completion.choices[0].message.parsed
     if parsed is None:
         return []
-    return [
-        {
-            "question": qa.question,
-            "groundtruth_answer": qa.answer,
-            "supporting_sentences": qa.supporting_sentences,
-        }
-        for qa in parsed.questions_answers
-    ]
+    cases = []
+    for qa in parsed.questions_answers:
+        supporting_sources = [
+            {
+                "document_id": source.document_id,
+                "title": sources_by_id[source.document_id]["title"],
+                "url": sources_by_id[source.document_id]["url"],
+                "supporting_sentences": source.supporting_sentences,
+            }
+            for source in qa.supporting_sources
+        ]
+        cases.append(
+            {
+                "question": qa.question,
+                "groundtruth_answer": qa.answer,
+                "supporting_sentences": [
+                    sentence
+                    for source in supporting_sources
+                    for sentence in source["supporting_sentences"]
+                ],
+                "supporting_sources": supporting_sources,
+            }
+        )
+    return cases
 
 
 def generate_answerable_questions(
-    texts: list[str], *, client: AzureOpenAI, config: Settings
+    sources: list[dict], *, client: AzureOpenAI, config: Settings
 ) -> list[dict]:
-    """Generate answerable Q&A pairs from a list of document texts, chunking as needed."""
+    """Generate answerable Q&A pairs while retaining their source documents."""
+    sources_by_id = {source["document_id"]: source for source in sources}
+    texts = [json.dumps(source, ensure_ascii=False) for source in sources]
     chunks = _split_into_chunks(texts, MAX_CHARS_PER_CHUNK)
     n_per_chunk = max(1, NUMBER_OF_QUESTIONS // len(chunks))
     logger.info(
@@ -118,7 +148,11 @@ def generate_answerable_questions(
     for i, chunk in enumerate(chunks, 1):
         logger.info("Processing chunk %d/%d (%d chars)...", i, len(chunks), len(chunk))
         cases = _generate_from_chunk(
-            chunk, client=client, config=config, n_questions=n_per_chunk
+            chunk,
+            sources_by_id=sources_by_id,
+            client=client,
+            config=config,
+            n_questions=n_per_chunk,
         )
         all_cases.extend(cases)
         logger.info(
@@ -128,39 +162,6 @@ def generate_answerable_questions(
             len(all_cases),
         )
     return all_cases
-
-
-def upload_to_langfuse(
-    cases: list[dict],
-    *,
-    customer_name: str,
-    dataset_name: str,
-    config: Settings,
-) -> None:
-    """Upload answerable Q&A cases to a Langfuse dataset."""
-    langfuse = LangfuseClient(
-        public_key=config.LANGFUSE_PUBLIC_KEY,
-        secret_key=config.LANGFUSE_API_KEY,
-        host=config.LANGFUSE_HOST,
-    )
-    try:
-        langfuse.create_dataset(
-            name=dataset_name,
-            description=f"Answerable Q&A pairs generated from the {customer_name} knowledge base.",
-        )
-        logger.info("Created Langfuse dataset '%s'", dataset_name)
-    except Exception:
-        logger.info("Langfuse dataset '%s' already exists, continuing...", dataset_name)
-
-    for case in cases:
-        langfuse.create_dataset_item(
-            dataset_name=dataset_name,
-            input={"question": case["question"]},
-            expected_output={"groundtruth_answer": case["groundtruth_answer"]},
-            metadata={"customer_name": customer_name},
-        )
-    langfuse.flush()
-    logger.info("Uploaded %d cases to Langfuse dataset '%s'", len(cases), dataset_name)
 
 
 def main() -> None:
@@ -179,7 +180,6 @@ def main() -> None:
 
     source_path = answerable_questions_source_path(customer_name)
     output_path = generated_answerable_questions_path(customer_name)
-    dataset_name = langfuse_answerable_dataset_name(customer_name)
 
     logger.info("Reading source: %s", source_path)
     if not source_path.exists():
@@ -194,12 +194,18 @@ def main() -> None:
             f"Expected a 'text' column in {source_path}, found: {list(df.columns)}"
         )
 
-    texts = df["text"].dropna().astype(str).tolist()
-    total_chars = sum(len(t) for t in texts)
-    logger.info("Loaded %d rows, total text length: %d chars", len(texts), total_chars)
+    sources = (
+        df[["DocumentID", "Title", "Link", "text"]]
+        .dropna(subset=["text"])
+        .fillna("")
+        .rename(columns={"DocumentID": "document_id", "Title": "title", "Link": "url"})
+        .to_dict(orient="records")
+    )
+    total_chars = sum(len(source["text"]) for source in sources)
+    logger.info("Loaded %d rows, total text length: %d chars", len(sources), total_chars)
 
     client = make_client(config)
-    cases = generate_answerable_questions(texts, client=client, config=config)
+    cases = generate_answerable_questions(sources, client=client, config=config)
     logger.info("Generated %d answerable questions", len(cases))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,10 +214,6 @@ def main() -> None:
             f.write(json.dumps(case, ensure_ascii=False) + "\n")
     logger.info("Written: %s", output_path)
 
-    logger.info("Uploading to Langfuse dataset '%s'", dataset_name)
-    upload_to_langfuse(
-        cases, customer_name=customer_name, dataset_name=dataset_name, config=config
-    )
     logger.info("Done")
 
 

@@ -45,6 +45,12 @@ generate-assessment-dataset:
 	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \
 	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/generate_AI_assessment_dataset.py --customer-name $$CUSTOMER_NAME
 
+.PHONY: upload-ai-assessment-dataset
+upload-ai-assessment-dataset:
+	@echo $@
+	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \
+	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/upload_AI_dataset_to_langfuse.py --customer-name $$CUSTOMER_NAME
+
 .PHONY: upload-human-annotations
 upload-human-annotations:
 	@echo $@

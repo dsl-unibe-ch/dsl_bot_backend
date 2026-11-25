@@ -234,7 +234,7 @@ The list of customers can be found in `app/agent/utils.py` under the `customer_n
 <details>
 <summary>Click to expand</summary>
 
-The script reads the knowledge base Excel file for a given customer, generates answerable question–answer pairs (with verbatim supporting sentences), saves them locally as JSONL, and uploads them as a dataset to Langfuse. This dataset is used by `test_rag_agent_answerable_questions.py` to evaluate RAG agent correctness.
+The script reads the knowledge base Excel file for a given customer, generates answerable question–answer pairs (with verbatim supporting sentences), saves them locally as JSONL for review. A separate upload script sends the saved dataset to Langfuse. This dataset is used by `test_rag_agent_answerable_questions.py` to evaluate RAG agent correctness.
 
 ### Prerequisites
 
@@ -247,9 +247,11 @@ The workbook must contain a `text` column with the document content.
 ### Run
 
 ```bash
+# Generate and save locally
 make generate-assessment-dataset CUSTOMER_NAME=bnf
-# or
-make generate-assessment-dataset CUSTOMER_NAME=innovation
+
+# After reviewing the generated JSONL, upload it
+make upload-ai-assessment-dataset CUSTOMER_NAME=bnf
 ```
 
 ### What it produces
@@ -258,7 +260,7 @@ make generate-assessment-dataset CUSTOMER_NAME=innovation
   Each line is a JSON object with `question`, `groundtruth_answer`, and `supporting_sentences`.
 
 - **Langfuse dataset**: `<CUSTOMER_NAME>_answerable_questions`  
-  Each item has `input: {question}`, `expected_output: {groundtruth_answer}`, and `metadata: {supporting_sentences, customer_name}`.
+  Each item has `input: {question}`, `expected_output: {groundtruth_answer}`, and `metadata: {customer_name}`. Supporting sentences are currently saved locally only.
 
 If the combined text exceeds the model's context window it is automatically split into chunks and questions are generated per chunk.
 
