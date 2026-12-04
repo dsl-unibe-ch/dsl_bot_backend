@@ -19,7 +19,7 @@ import pytest
 from playwright.sync_api import Page, Request, Response, expect
 
 from app.config import settings
-from app.customer_config import get_customer_config, resolve_customer_id
+from app.customer_config import get_customer_config
 
 BAD_REQUEST_CODE = 400
 INVOKE_AGENT_ENDPOINT_MATCH = re.compile(r"/invoke-agent(?:\?|$)")
@@ -61,9 +61,12 @@ def accept_disclaimer(page: Page) -> Callable[[], None]:
 
 
 @pytest.fixture
-def initialize_agent_origin_url(request: pytest.FixtureRequest) -> str:
-    """Return the optional --origin CLI argument."""
-    return str(request.config.getoption("origin") or "").strip()
+def e2e_customer_id(request: pytest.FixtureRequest) -> str:
+    """Return the required --customer-id CLI argument."""
+    customer_id = str(request.config.getoption("customer_id") or "").strip()
+    if not customer_id:
+        pytest.fail("Pass --customer-id <registry customer ID> to run E2E tests.")
+    return customer_id
 
 
 @pytest.fixture
@@ -84,18 +87,18 @@ def interactive_login(request: pytest.FixtureRequest) -> tuple[bool, int]:
 def app_page(
     page: Page,
     accept_disclaimer: Callable[[], None],
-    initialize_agent_origin_url: str,
+    e2e_customer_id: str,
     e2e_frontend_url: str,
     interactive_login: tuple[bool, int],
 ) -> Page:
     """Navigates to the frontend, handles the disclaimer, and returns the page."""
-    resolved_customer = resolve_customer_id(initialize_agent_origin_url)
+    resolved_customer = e2e_customer_id
     customer_config = get_customer_config(resolved_customer)
     configured_frontend_origin = customer_config.FRONTEND_ORIGIN
     if not e2e_frontend_url and configured_frontend_origin is None:
         pytest.fail(f"Customer '{resolved_customer}' has no FRONTEND_ORIGIN.")
     frontend_url = e2e_frontend_url or str(configured_frontend_origin)
-    page_url = _with_customer_origin(frontend_url, initialize_agent_origin_url)
+    page_url = _with_customer_id(frontend_url, e2e_customer_id)
     with (
         page.expect_request(
             lambda r: _is_outgoing_request_valid_get(
@@ -121,8 +124,7 @@ def app_page(
         detail = _extract_fastapi_detail(body_json, body_text)
         pytest.fail(
             f"GET / returned {status}: {detail}. "
-            f"Supplied origin URL from test: {initialize_agent_origin_url or '<none>'}. "
-            f"Resolved customer: {resolved_customer}."
+            f"Requested customer_id: {resolved_customer}."
         )
     page.wait_for_load_state("networkidle")
 
@@ -160,17 +162,15 @@ def _path(url: str) -> str:
     return urlsplit(url).path or "/"
 
 
-def _with_customer_origin(url: str, origin: str) -> str:
-    """Return a frontend URL with the customer-origin query parameter."""
-    if not origin:
-        return url
+def _with_customer_id(url: str, customer_id: str) -> str:
+    """Return a frontend URL with the customer_id query parameter."""
     parts = urlsplit(url)
     query_params = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k != "url"
+        if k != "customer_id"
     ]
-    query_params.append(("url", origin))
+    query_params.append(("customer_id", customer_id))
     return urlunsplit(
         (
             parts.scheme,
@@ -445,17 +445,18 @@ def test_frontend_to_backend(app_page: Page) -> None:
         pytest.fail(f"/send-feedback returned {status_fb}: {detail_msg}")
 
 
-def test_backend_root_contract(page: Page) -> None:
+def test_backend_root_contract(page: Page, e2e_customer_id: str) -> None:
     """Contract check for backend root."""
     if not settings.BACKEND_URL:
         pytest.skip("BACKEND_URL not set")
-    frontend_url = get_customer_config(settings.FALLBACK_CUSTOMER_ID).FRONTEND_ORIGIN
-    if frontend_url is None:
-        pytest.skip("Fallback customer has no FRONTEND_ORIGIN")
+    frontend_url = get_customer_config(e2e_customer_id).FRONTEND_ORIGIN
     page.goto(str(frontend_url))
     page.wait_for_load_state("domcontentloaded")
     backend_url = settings.BACKEND_URL.rstrip("/")
-    request = page.context.request.get(backend_url + "/initialize-agent")
+    request = page.context.request.get(
+        backend_url + "/initialize-agent",
+        params={"customer_id": e2e_customer_id},
+    )
     print(request.url)
     req_path = (urlsplit(request.url).path or "/").rstrip("/")
     exp_path = (urlsplit(backend_url + "/initialize-agent").path or "/").rstrip("/")

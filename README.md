@@ -1082,11 +1082,10 @@ E2E tests can be done on three levels with combinations of Frontend (FE) and Bac
 >   ```bash
 >   make e2e-local2local ENV=dev
 >   ```
->   Optional To run e2e tests per customer use the initialize-agent endpoint with an origin override. For instance, for innovation office use:
+>   To run the E2E tests for a specific customer, pass its registry customer ID (default: `bnf`):
 >   ```bash
->   make e2e-local2local ENV=dev INITIALIZE_AGENT_ORIGIN_URL="https://www.unibe.ch/universitaet/organisation/leitung_und_zentralbereich/vizerektorat_forschung_und_innovation/innovation_office/index_ger.html"
+>   make e2e-local2local ENV=dev E2E_CUSTOMER_ID=default
 >   ```
-> **Note**: Without any origin, the tests are run for the default customer.
 >   This command will:
 >   - Clone the frontend repository from `main` branch (first time only) or pull latest changes (if exists)
 >   - Install/update frontend dependencies
@@ -1096,7 +1095,7 @@ E2E tests can be done on three levels with combinations of Frontend (FE) and Bac
 >   - Start the frontend development server
 >   - Run the E2E tests
 >   - Clean up and stop the frontend server
->   - If `INITIALIZE_AGENT_ORIGIN_URL` is set, E2E appends it as `origin` to `/initialize-agent`
+>   - The frontend is opened with `?customer_id=$(E2E_CUSTOMER_ID)`, which it passes to `/initialize-agent`
 >
 > - **Individual Commands** (for manual control):
 >   - Setup FE only:
@@ -1301,15 +1300,20 @@ make compose-up-dev
 
 - Start a session (the backend sets a `session_id` cookie in the response):
 ```bash
-curl -s -c cookies.txt http://127.0.0.1:8000/initialize-agent | jq .
+curl -s -c cookies.txt "http://127.0.0.1:8000/initialize-agent?customer_id=default" | jq .
 ```
 
-curl -s -c cookies.txt "https://apim-db-dev-001.azure-api.net/api/initialize-agent?origin=https://www.bnf.unibe.ch/.html" | jq .
+curl -s -c cookies.txt "https://apim-db-dev-001.azure-api.net/api/initialize-agent?customer_id=bnf" | jq .
 curl -s -b cookies.txt -X POST "https://apim-db-dev-001.azure-api.net/api/invoke-agent" -H "Content-Type: application/json" -d '{"text":"What is the email address of the BNF?"}' | jq .
 
-- Start a session with origin (e.g. bnf):
+- Start a session for a specific customer (e.g. bnf). There is no fallback: an unknown `customer_id` returns 404, an inactive one 403:
 ```bash
-curl -s -c cookies.txt "http://127.0.0.1:8000/initialize-agent?origin=https://www.bnf.unibe.ch/.html" | jq .
+curl -s -c cookies.txt "http://127.0.0.1:8000/initialize-agent?customer_id=bnf" | jq .
+```
+
+- Get a customer's public, frontend-safe configuration:
+```bash
+curl -s "http://127.0.0.1:8000/customers/bnf/config" | jq .
 ```
 
 - Interact with the Agent (cookie is sent automatically via `-b cookies.txt`):

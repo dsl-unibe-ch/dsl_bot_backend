@@ -521,7 +521,6 @@ class ChatBot:
                 "sources": sources_json,
                 "version": version,
                 "environment": environment,
-                "origin": query.origin,
                 "index_name": self.index_name,
                 "customer_name": self.customer_name,
                 "agentic_search_enabled": self.enable_agentic_search,

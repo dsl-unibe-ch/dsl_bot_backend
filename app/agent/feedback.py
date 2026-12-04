@@ -26,13 +26,11 @@ class Feedback(BaseModel):
 
     rating: int  # 1 for thumbs up, 0 for thumbs down
     comments: str = None  # Optional additional comments
-    origin: str | None = None
 
     def send_feedback_wrapper(
         self: Feedback,
         session_id: UUID,
         interaction_count: int,
-        origin: str | None = None,
         index_name: str | None = None,
         customer_name: str | None = None,
     ) -> FeedbackResponse:
@@ -48,7 +46,6 @@ class Feedback(BaseModel):
                 "interaction_count": interaction_count,
                 "version": version,
                 "environment": environment,
-                "origin": origin,
                 "index_name": index_name,
                 "customer_name": customer_name,
             }
