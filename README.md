@@ -1273,13 +1273,9 @@ KUBECONFIG="scripts/terraform/azure/outputs/dev.kubeconfig" kubectl get hpa -n k
 source .venv/bin/activate
 ```
 
-- Run the demo (uses `DEFAULT_CUSTOMER` from `.env.*`):
+- Run the demo. `CUSTOMER_NAME` is required and must be a registry customer ID whose search index exists (e.g. `bnf`; `default` has no index):
 ```bash
-make run-demo
-```
-- Run the demo for a specific customer:
-```bash
-make run-demo customer_name=bnf
+make run-demo CUSTOMER_NAME=bnf
 ```
 
 </details>

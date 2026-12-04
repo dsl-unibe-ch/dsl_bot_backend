@@ -6,7 +6,6 @@ from argparse import ArgumentParser
 from app.agent.chatbot_agent import ChatBot
 from app.agent.feedback import Feedback
 from app.agent.query import QueryInput
-from app.config import settings
 from app.logging_config import close_kafka
 from app.logging_config import kioskbot_logger as logger
 
@@ -17,13 +16,10 @@ def main() -> None:
     arg_parser.add_argument(
         "--customer_name",
         type=str,
-        required=False,
-        default=settings.FALLBACK_CUSTOMER_ID,
-        help="Optional customer name. Defaults to FALLBACK_CUSTOMER_ID.",
+        required=True,
+        help="Registry customer ID to chat as (e.g. bnf). There is no default.",
     )
     args = arg_parser.parse_args()
-    if not args.customer_name:
-        args.customer_name = settings.FALLBACK_CUSTOMER_ID
     chatbot = ChatBot(customer_name=args.customer_name)
     start_session_response = chatbot.initialize_agent_wrapper()
 

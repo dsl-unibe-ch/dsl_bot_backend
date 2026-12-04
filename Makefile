@@ -50,11 +50,13 @@ upload-human-annotations:
 	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \
 	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/upload_human_annotations_to_langfuse.py --customer-name $$CUSTOMER_NAME
 
-CUSTOMER_NAME_ARG := $(if $(strip $(CUSTOMER_NAME)),--customer_name $(CUSTOMER_NAME),$(if $(strip $(customer_name)),--customer_name $(customer_name),))
+.PHONY: require-customer-name
+require-customer-name:
+	@test -n "$(strip $(CUSTOMER_NAME))" || { echo "ERROR: Set CUSTOMER_NAME to a registry customer ID (e.g. make run-demo CUSTOMER_NAME=bnf)"; exit 1; }
 
-run-demo: build-image-dev compose-down-dev compose-up-dev
+run-demo: require-customer-name build-image-dev compose-down-dev compose-up-dev
 	@echo $@
-	@ENV=dev PYTHONPATH=$(shell pwd) REDIS_HOST=localhost python demo/demo.py $(CUSTOMER_NAME_ARG)
+	@ENV=dev PYTHONPATH=$(shell pwd) REDIS_HOST=localhost python demo/demo.py --customer_name "$(CUSTOMER_NAME)"
 
 show-last-trace:
 	@echo $@
