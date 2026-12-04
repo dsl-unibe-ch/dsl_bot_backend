@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID  # noqa: TC003
 
-from fastapi import Cookie, FastAPI, HTTPException, Request, Response
+from fastapi import Cookie, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -20,13 +20,18 @@ from app.agent.chatbot_agent import ChatBot
 # aren't available when that happens.
 from app.agent.feedback import Feedback  # noqa: TC001
 from app.agent.query import QueryInput, QueryOutput  # noqa: TC001
-from app.agent.schemas import FeedbackResponse, StartSessionResponse  # noqa: TC001
-from app.agent.utils import get_customer_name_from_url
+from app.agent.schemas import (
+    FeedbackResponse,
+    PublicCustomerConfig,
+    StartSessionResponse,
+)
 from app.config import settings
 from app.customer_config import (
+    CustomerConfig,
+    CustomerNotActiveError,
+    CustomerNotFoundError,
     all_frontend_urls,
-    get_customer_id_from_index_name,
-    resolve_customer_id,
+    get_active_customer_config,
 )
 
 logger = logging.getLogger("Bot")
@@ -69,6 +74,20 @@ def unhandled_exception_handler(request: Request, exc: Exception) -> JSONRespons
     )
 
 
+def _require_active_customer(customer_id: str) -> CustomerConfig:
+    """Return an active customer's config or raise the matching HTTP error.
+
+    Unknown customers are 404 and inactive customers are 403. There is no
+    fallback customer: the frontend shows a "customer not resolved" error.
+    """
+    try:
+        return get_active_customer_config(customer_id)
+    except CustomerNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CustomerNotActiveError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
 @app.get("/health")
 def health_check() -> dict:
     """Health check endpoint for Kubernetes probes and monitoring."""
@@ -77,7 +96,8 @@ def health_check() -> dict:
 
 @app.get("/initialize-agent")
 def initialize_agent(
-    response: Response, origin: str | None = None
+    response: Response,
+    customer_id: Annotated[str, Query(min_length=1)],
 ) -> StartSessionResponse:
     """Create a new chatbot session and set a session cookie.
 
@@ -85,11 +105,15 @@ def initialize_agent(
     and sets a ``session_id`` cookie so the browser automatically identifies itself in
     subsequent requests (/invoke-agent, /send-feedback).
 
+    Args:
+        response: Response used to set the session cookie.
+        customer_id: Exact registry customer ID. Unknown -> 404, inactive -> 403.
+
     Returns:
         StartSessionResponse: An object containing the generated session_id and customer_name.
     """  # noqa: E501
-    customer_name = resolve_customer_id(origin)
-    chatbot = ChatBot(customer_name=customer_name)
+    customer_config = _require_active_customer(customer_id)
+    chatbot = ChatBot(customer_name=customer_config.CUSTOMER_ID)
     result = chatbot.initialize_agent_wrapper()
     response.set_cookie(
         key="session_id",
@@ -111,7 +135,7 @@ def invoke_agent(
     Session identified via the ``session_id`` cookie set by GET /initialize-agent.
 
     Args:
-        query (QueryInput): The user's question and optional origin.
+        query (QueryInput): The user's question.
         session_id: Extracted automatically from the ``session_id`` cookie.
 
     Returns:
@@ -128,6 +152,7 @@ def invoke_agent(
             status_code=404,
             detail="Session not found. Call GET /initialize-agent to start a session.",
         )
+    _require_active_customer(state["customer_name"])
     chatbot = ChatBot(customer_name=state["customer_name"])
     chatbot.chat_history = state["chat_history"]
     chatbot.interaction_count = state["interaction_count"]
@@ -158,16 +183,24 @@ def send_feedback(
     state = session_store.load_session(session_id)
     if state is None:
         raise HTTPException(status_code=404, detail="Session not found.")
-    interaction_count = state["interaction_count"]
-    index_name = state["index_name"]
-    origin = feedback.origin
-    resolved_customer = get_customer_name_from_url(origin) if origin else None
-    if not resolved_customer and index_name:
-        resolved_customer = get_customer_id_from_index_name(index_name)
     return feedback.send_feedback_wrapper(
         session_id,
-        interaction_count,
-        origin=origin,
-        index_name=index_name,
-        customer_name=resolved_customer,
+        state["interaction_count"],
+        index_name=state["index_name"],
+        customer_name=state["customer_name"],
+    )
+
+
+@app.get("/customers/{customer_id}/config")
+def get_public_customer_config(customer_id: str) -> PublicCustomerConfig:
+    """Return the frontend-safe configuration of an active customer.
+
+    Only public fields are returned: never prompts, index names, contact
+    details, Key Vault references or infrastructure settings.
+    """
+    config = _require_active_customer(customer_id)
+    return PublicCustomerConfig(
+        customer_id=config.CUSTOMER_ID,
+        full_name=config.CUSTOMER_FULL_NAME,
+        login_required=config.FRONTEND_LOGIN_REQUIRED,
     )

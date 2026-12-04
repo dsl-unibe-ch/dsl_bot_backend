@@ -344,6 +344,51 @@ make generate-chatbot-regression-cases CUSTOMER_NAME=bnf
 
 </details>
 
+## Deploy
+<details>
+
+Routine deployments of a new backend version. First-time infrastructure setup is described in [Terraform](#terraform) and [Helm](#helm).
+
+### Deploy a new version to dev
+
+Prerequisites: PIM group activated, `make az-login`, Docker running, `scripts/terraform/azure/outputs/dev.kubeconfig` exists (`make kubeconfig-dev`).
+
+1. **Bump `version` in `pyproject.toml`.** `make push-image-dev` skips the push when the tag `{VERSION}-dev` already exists, so without a bump dev keeps running the old image.
+2. **Select the dev Terraform workspace:** `make terraform-workspace-dev`. `helm-upgrade` reads the registry identity, registry URL and APIM IP from the *currently selected* workspace.
+3. **Check `.env.dev`.** `helm-upgrade` copies it into the Kubernetes secret, so these values go live:
+   - `BACKEND_URL` is the dev APIM URL, not `http://localhost:8000` (see [Testing → Gotchas](#gotchas));
+   - `COOKIE_SECURE=true` and `COOKIE_SAMESITE=none`, otherwise a local frontend gets `401` from `/invoke-agent` (see [Redis session settings](#redis-session-settings)).
+4. **Build and push the image:**
+   ```bash
+   make build-image-dev
+   make push-image-dev        # output must say "pushing...", not "skipping push"
+   ```
+5. **Upgrade the release:** `make helm-upgrade-dev`
+6. **Point APIM at the (possibly new) LoadBalancer IP:**
+   ```bash
+   make update-apim-backend-url ENV=dev
+   make terraform-plan-dev    # review: only the expected APIM changes
+   make terraform-apply-dev
+   ```
+7. **Test:** levels 1, 3 and 4 in [Testing](#testing).
+
+Never run `make terraform-apply-global` as part of a deploy. The global workspace holds resources shared with prod (container registry, storage account, Key Vault). `make terraform-apply-{ENV}` applies the saved `{ENV}.plan` with `-auto-approve`; always create a fresh plan right before applying, and delete old `*.plan` files in `scripts/terraform/azure/`.
+
+### Promote to prod
+
+Only after dev has passed. Run the same steps with `prod` (`make terraform-workspace-prod`, check `.env.prod`, `make build-image-prod`, `make push-image-prod`, `make helm-upgrade-prod`, APIM update with `ENV=prod`), then test with level 5 in [Testing](#testing).
+
+The prod frontend is deployed by merging to `main` in `dsl_bot_frontend` (GitHub Pages). If a release changes the API the frontend uses, merge the frontend right after the prod backend is up, then run level 5.
+
+### Roll back
+
+```bash
+KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig helm history dsl-bot-backend-{ENV} -n dsl-bot-{ENV}
+KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig helm rollback dsl-bot-backend-{ENV} -n dsl-bot-{ENV}
+make update-apim-backend-url ENV={ENV} && make terraform-plan-{ENV}   # review, then make terraform-apply-{ENV}
+```
+</details>
+
 ## Terraform
 <details>
 <summary>Description</summary>
@@ -472,7 +517,7 @@ The reason for this three-level separation is to have some common resources shar
         ```
    - Follow the Deployment process as described in [Helm](#helm)
       ### First Time Only Deployment Dev
-      If you are deploying for the first time with Helm, the Helm chart creates the API service as LoadBalancer. Azure then assigns an `EXTERNAL_IP` to the service `kioskbot-backend-{ENV}-api`. This LoadBalancer `EXTERNAL_IP` is extracted with `make get-aks-external-ip` to be used by the API Management resource to generate the `APIM_URL`. The `APIM_URL` is then saved as the `BACKEND_URL`. To finish the setting up of the API Management resource, the following steps need to be completed.
+      If you are deploying for the first time with Helm, the Helm chart creates the API service as LoadBalancer. Azure then assigns an `EXTERNAL_IP` to the service `dsl-bot-backend-{ENV}-api`. This LoadBalancer `EXTERNAL_IP` is extracted with `make get-aks-external-ip` to be used by the API Management resource to generate the `APIM_URL`. The `APIM_URL` is then saved as the `BACKEND_URL`. To finish the setting up of the API Management resource, the following steps need to be completed.
       - Update the APIM backend URL: 
       **NOTE** The name of the `apim_name` defined in `{ENV}.tfvars` **must** be unique in Azure, otherwise the deployment will fail.
           ```bash
@@ -526,7 +571,7 @@ The reason for this three-level separation is to have some common resources shar
         ```
    - Follow the Deployment process as described in [Helm](#helm)
       ### First Time Only Deployment Prod
-      If you are deploying for the first time with Helm, the Helm chart creates the API service as LoadBalancer. Azure then assigns an `EXTERNAL_IP` to the service `kioskbot-backend-{ENV}-api`. This LoadBalancer `EXTERNAL_IP` is extracted with `make get-aks-external-ip` to be used by the API Management resource to generate the `APIM_URL`. The `APIM_URL` is then saved as the `BACKEND_URL`. To finish the setting up of the API Management resource, the following steps need to be completed.
+      If you are deploying for the first time with Helm, the Helm chart creates the API service as LoadBalancer. Azure then assigns an `EXTERNAL_IP` to the service `dsl-bot-backend-{ENV}-api`. This LoadBalancer `EXTERNAL_IP` is extracted with `make get-aks-external-ip` to be used by the API Management resource to generate the `APIM_URL`. The `APIM_URL` is then saved as the `BACKEND_URL`. To finish the setting up of the API Management resource, the following steps need to be completed.
       - Update the APIM backend URL: 
       **NOTE** The name of the `apim_name` defined in `{ENV}.tfvars` **must** be unique in Azure, otherwise the deployment will fail.
           ```bash
@@ -733,14 +778,14 @@ Template Files + Values Files → Helm Renders → Final YAML → Kubernetes API
    version = "0.2.0"  # e.g., increment from 0.1.0
    ```
 
-2. **(Optional) Update chart metadata in `helm/Chart.yaml`:**
+2. **(Optional) Update chart metadata in `scripts/helm/Chart.yaml`:**
    - **`appVersion`**: Update to match `pyproject.toml` for documentation purposes (e.g., `"0.2.0"`)
    - **`version`**: Only increment when you modify the Helm chart templates themselves (e.g., adding new deployments, changing resource limits in templates), not for application version updates
    
    Example:
    ```yaml
    apiVersion: v2
-   name: kioskbot-backend
+   name: dsl-bot-backend
    description: A Helm chart for KioskBot Backend Application
    type: application
    version: 0.1.0        # Chart version - increment only for template changes
@@ -788,7 +833,7 @@ The Makefile automatically reads the version from `pyproject.toml` and sets the 
 
 **To update just Kafka version:**
 ```bash
-# Edit helm/values-{ENV}.yaml
+# Edit scripts/helm/values-{ENV}.yaml
 kafka:
   image:
     tag: "4.2.0"  # e.g., change from 4.1.0
@@ -799,7 +844,7 @@ make helm-upgrade-{ENV}
 
 **To update configuration (resources, replicas, etc.):**
 ```bash
-# Edit helm/values-{ENV}.yaml
+# Edit scripts/helm/values-{ENV}.yaml
 api:
   replicaCount: 3  # Scale from 1 to 3
 
@@ -812,7 +857,7 @@ make helm-upgrade-{ENV}
 **1. View release history:**
 ```bash
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  helm history kioskbot-backend-{ENV} -n kioskbot-{ENV}
+  helm history dsl-bot-backend-{ENV} -n dsl-bot-{ENV}
 ```
 
 This shows all revisions with their status:
@@ -826,14 +871,14 @@ REVISION  STATUS      DESCRIPTION
 **2. Roll back to previous version:**
 ```bash
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  helm rollback kioskbot-backend-{ENV} -n kioskbot-{ENV}
+  helm rollback dsl-bot-backend-{ENV} -n dsl-bot-{ENV}
 ```
 
 **3. Roll back to specific revision number (e.g., 2):**
 ```bash
 # Roll back to revision 2 specifically
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  helm rollback kioskbot-backend-{ENV} 2 -n kioskbot-{ENV}
+  helm rollback dsl-bot-backend-{ENV} 2 -n dsl-bot-{ENV}
 ```
 
 ### Upgrade vs Install
@@ -857,11 +902,11 @@ make helm-uninstall-prod
 ```bash
 # Delete the secret too
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl delete secret kioskbot-backend-{ENV}-secrets -n kioskbot-{ENV}
+  kubectl delete secret dsl-bot-backend-{ENV}-secrets -n dsl-bot-{ENV}
 
-# Delete the namespace (removes ALL resources in kioskbot-{ENV} namespace)
+# Delete the namespace (removes ALL resources in dsl-bot-{ENV} namespace)
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl delete namespace kioskbot-{ENV}
+  kubectl delete namespace dsl-bot-{ENV}
 ```
 
 ### Troubleshooting
@@ -873,24 +918,24 @@ az aks get-credentials \
   --name $(make terraform-output-var ENV=dev VAR=AKS_CLUSTER_NAME) \
   --overwrite-existing
 
-kubectl get pods -n kioskbot-{ENV}
+kubectl get pods -n dsl-bot-{ENV}
 ```
 
 #### View Logs
 ```bash
 # API logs
-kubectl logs -n kioskbot-{ENV} -l app.kubernetes.io/component=api
+kubectl logs -n dsl-bot-{ENV} -l app.kubernetes.io/component=api
 
 # Kafka logs
-kubectl logs -n kioskbot-{ENV} -l app.kubernetes.io/component=kafka
+kubectl logs -n dsl-bot-{ENV} -l app.kubernetes.io/component=kafka
 
 # Consumer logs
-kubectl logs -n kioskbot-{ENV} -l app.kubernetes.io/component=kafka-consumer
+kubectl logs -n dsl-bot-{ENV} -l app.kubernetes.io/component=kafka-consumer
 ```
 
 #### Check Services
 ```bash
-kubectl get svc -n kioskbot-{ENV}
+kubectl get svc -n dsl-bot-{ENV}
 ```
 
 #### Check Autoscaling Status
@@ -898,65 +943,63 @@ kubectl get svc -n kioskbot-{ENV}
 **View HPA status:**
 ```bash
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl get hpa -n kioskbot-{ENV}
+  kubectl get hpa -n dsl-bot-{ENV}
 ```
 
-This shows current CPU/memory usage and replica count of all `kioskbot-backend-{ENV}-api` pods:
+This shows current CPU/memory usage and replica count of all `dsl-bot-backend-{ENV}-api` pods:
 ```
 NAME                       TARGETS                               MINPODS   MAXPODS   REPLICAS
-kioskbot-backend-{ENV}-api   cpu: 45%/70%, memory: 22%/80%        1         3         1
+dsl-bot-backend-{ENV}-api   cpu: 45%/70%, memory: 22%/80%        1         3         1
 ```
 
 **View detailed HPA information:**
 ```bash
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl describe hpa kioskbot-backend-{ENV}-api -n kioskbot-{ENV}
+  kubectl describe hpa dsl-bot-backend-{ENV}-api -n dsl-bot-{ENV}
 ```
 
 > **Note:** Metrics may show `<unknown>` for the first 1-2 minutes after deployment while the metrics-server collects data.
 
 #### Update Secrets
+
+`make helm-upgrade-{ENV}` copies `.env.{ENV}` into the secret `dsl-bot-backend-{ENV}-secrets` on every run. To change only configuration (no new image), update `.env.{ENV}`, then sync the secret and restart the API:
 ```bash
-# Delete old secret
-kubectl delete secret kioskbot-backend-{ENV}-secrets -n kioskbot-{ENV}
-
-# Create new secret
-kubectl create secret generic kioskbot-backend-{ENV}-secrets \
-  --from-env-file=.env.{ENV} \
-  --namespace=kioskbot-{ENV}
-
-# Restart deployments to pick up new secrets
-kubectl rollout restart deployment -n kioskbot-{ENV}
+KC=scripts/terraform/azure/outputs/{ENV}.kubeconfig
+KUBECONFIG=$KC kubectl create secret generic dsl-bot-backend-{ENV}-secrets \
+  --from-env-file=.env.{ENV} -n dsl-bot-{ENV} --dry-run=client -o yaml | KUBECONFIG=$KC kubectl apply -f -
+KUBECONFIG=$KC kubectl rollout restart deployment/dsl-bot-backend-{ENV}-api -n dsl-bot-{ENV}
+KUBECONFIG=$KC kubectl rollout status deployment/dsl-bot-backend-{ENV}-api -n dsl-bot-{ENV}
 ```
+A restart alone does not pick up changes in `.env.{ENV}`: the pods read the Kubernetes secret, not the file.
 
 #### View Secrets
 
 **List all secrets in namespace:**
 ```bash
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl get secrets -n kioskbot-{ENV}
+  kubectl get secrets -n dsl-bot-{ENV}
 ```
 
 **View secret details (base64 encoded):**
 ```bash
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl get secret kioskbot-backend-{ENV}-secrets -n kioskbot-{ENV} -o yaml
+  kubectl get secret dsl-bot-backend-{ENV}-secrets -n dsl-bot-{ENV} -o yaml
 ```
 
 **Decode and view actual secret values:**
 ```bash
 # All secrets decoded
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl get secret kioskbot-backend-{ENV}-secrets -n kioskbot-{ENV} -o json | \
+  kubectl get secret dsl-bot-backend-{ENV}-secrets -n dsl-bot-{ENV} -o json | \
   jq -r '.data | to_entries[] | "\(.key)=\(.value | @base64d)"'
 
 # Single secret value
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl get secret kioskbot-backend-{ENV}-secrets -n kioskbot-{ENV} -o jsonpath='{.data.AZURE_OPENAI_API_KEY}' | base64 -d
+  kubectl get secret dsl-bot-backend-{ENV}-secrets -n dsl-bot-{ENV} -o jsonpath='{.data.AZURE_OPENAI_API_KEY}' | base64 -d
 
 # Pretty print all secrets
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig \
-  kubectl get secret kioskbot-backend-{ENV}-secrets -n kioskbot-{ENV} -o json | \
+  kubectl get secret dsl-bot-backend-{ENV}-secrets -n dsl-bot-{ENV} -o json | \
   jq -r '.data | to_entries[] | "\(.key)=\(.value | @base64d)"' | sort
 ```
 
@@ -966,15 +1009,15 @@ To see what Helm will generate before deploying:
 
 ```bash
 # Preview all templates
-helm template kioskbot-backend-{ENV} ./scripts/helm \
+helm template dsl-bot-backend-{ENV} ./scripts/helm \
   --values ./scripts/helm/values-{ENV}.yaml \
-  --set api.image.repository="your-registry.azurecr.io/kioskbot-backend-api" \
+  --set api.image.repository="your-registry.azurecr.io/dsl-bot-backend-api" \
   --set api.image.tag="{VERSION}-{ENV}" \
-  --set kafkaConsumer.image.repository="your-registry.azurecr.io/kioskbot-backend-api" \
+  --set kafkaConsumer.image.repository="your-registry.azurecr.io/dsl-bot-backend-api" \
   --set kafkaConsumer.image.tag="{VERSION}-{ENV}"
 
 # Preview specific template
-helm template kioskbot-backend-{ENV} ./scripts/helm \
+helm template dsl-bot-backend-{ENV} ./scripts/helm \
   --values ./scripts/helm/values-{ENV}.yaml \
   --show-only templates/api-deployment.yaml
 ```
@@ -986,7 +1029,7 @@ helm template kioskbot-backend-{ENV} ./scripts/helm \
 <details>
 <summary>Click to expand</summary>
 
-- The Docker Compose stack starts four services: `kafka`, `kioskbot-backend-api`, `kafka-consumer`, and `redis`. Redis is required by the API for session storage — the API container will wait for Redis to be healthy before starting.
+- The Docker Compose stack starts four services: `kafka`, `dsl-bot-backend-api`, `kafka-consumer`, and `redis`. Redis is required by the API for session storage — the API container will wait for Redis to be healthy before starting.
 
 - Before building the docker image: 
     - update the image version in `pyproject.toml` under the `[project]` section as `version = "x.y.z"`.  
@@ -1032,236 +1075,160 @@ helm template kioskbot-backend-{ENV} ./scripts/helm \
 
 </details>
 
-## Run the tests
+## Testing
 
-<details>
-<summary>Click to expand Unit tests</summary>
+Pick the level that matches what you changed. Each level adds more real infrastructure.
 
-- Run Langfuse experiments (correctness + regression, results visible in Langfuse UI):
+| # | What | Frontend | Backend | Needs Azure | Command |
+|---|------|----------|---------|-------------|---------|
+| 1 | Fast checks | mocked | mocked | no | see [Fast checks](#1-fast-checks-no-azure) |
+| 2 | Answer quality (Langfuse) | – | local container | yes (OpenAI, Search, Langfuse) | `make unit-tests CUSTOMER_NAME=bnf` |
+| 3 | E2E, everything local | local | local container | yes (OpenAI, Search) | `make e2e-local2local ENV=dev` |
+| 4 | E2E against **dev** | local | dev (AKS via APIM) | yes | `make e2e-local2remote ENV=dev` |
+| 5 | E2E against **prod** | prod (GitHub Pages) | prod (AKS via APIM) | yes | `make e2e-remote2remote ENV=prod FRONTEND_URL=https://baas.dsl.unibe.ch` |
+| 6 | Load | – | local or dev | yes | `make load-tests-dev` |
+
+There is **no separate dev frontend deployment**. Dev is tested with a local frontend (level 4). Prod is tested with the deployed prod frontend (level 5). A local frontend cannot call the prod backend: the prod APIM only allows the origin `https://baas.dsl.unibe.ch` (CORS).
+
+Before every deploy, run levels 1, 3 and 4 against dev. After a prod deploy, run level 5.
+
+### Prerequisites (levels 2–6)
+
+- `.env.dev` / `.env.prod` exist (see [Configure the environment variables](#configure-the-environment-variables)) and `BACKEND_URL` points at the right backend:
+  - levels 4–6 for dev: the dev APIM URL, `https://apim-db-dev-001.azure-api.net/api`;
+  - level 3 sets it to `http://localhost:8000` itself (see [Gotchas](#gotchas)).
+- Docker is running.
+- **Kafka must run locally even when testing a remote backend.** The test process imports the app, which connects to Kafka on import:
+  ```bash
+  make compose-up-dev      # or start only Kafka: docker compose --project-name dsl-bot-backend-dev up -d kafka
+  ```
+- `pnpm` is installed (the E2E targets start the frontend with it).
+- Playwright's Chromium: `.venv/bin/python -m playwright install chromium` (level 3 does this for you).
+
+### Options for the E2E targets (levels 3–5)
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `E2E_CUSTOMER_ID` | `bnf` | Registry customer ID. The frontend is opened with `?customer_id=<id>`. |
+| `FE_BRANCH` | `main` | Frontend branch the E2E targets clone from GitHub into `.tmp/e2e-frontend`. To test an unmerged frontend branch, push it first (pushing a feature branch does **not** deploy) and pass `FE_BRANCH=<branch>`. Not used by level 5. |
+| `INTERACTIVE_LOGIN` | `true` | Opens a visible browser and waits for **you** to complete the Microsoft login (`bnf` requires login). With `false`, login-required tests are skipped. |
+| `E2E_LOGIN_TIMEOUT_SECONDS` | `60` | How long the test waits for you to log in. |
+
+Use `bnf` for E2E. `default` is a synthetic customer without a search index: sessions start, but every question fails with "index 'index_default' was not found".
+
+When the backend returns an error during E2E, the request and response are saved in `tests/e2e/contract-snapshots/` for debugging.
+
+---
+
+### 1. Fast checks (no Azure)
+
+Run on every change; they take seconds.
+
+**Backend** API and customer-registry tests:
 ```bash
-make unit-tests
+.venv/bin/pytest --noconftest tests/unit/test_customer_resolution_api.py \
+  tests/unit/test_customer_registry.py tests/unit/test_customer_registry_provider.py
 ```
-Optional: set a customer via `CUSTOMER_NAME` (defaults to `DEFAULT_CUSTOMER` from `.env.*`):
+`--noconftest` skips `tests/conftest.py`, which imports the chatbot and therefore needs Kafka.
+
+**Frontend** (in `dsl_bot_frontend`), Playwright with a mocked backend:
 ```bash
-CUSTOMER_NAME=bnf make unit-tests
-```
-
-- Run local regression assertions only (fast, terminal output, no Langfuse):
-```bash
-make regression-tests
-# or for a specific customer:
-CUSTOMER_NAME=bnf make regression-tests
-```
-
-Tests are grouped by marker:
-
-| Marker | Make target | What it runs |
-|--------|-------------|--------------|
-| `langfuse` | `make unit-tests` | `run_experiment()` for regression + answerable-question correctness — results in Langfuse UI |
-| `regression` | `make regression-tests` | Parametrized per-case assertions for scope, language, retrieval — terminal only, fast for debugging |
-
-After running `make unit-tests`, log in to [Langfuse](https://cloud.langfuse.com), navigate to **Experiments**, and open the latest run to review per-item scores (scope, language, retrieval, correctness).
-
-> **Note:** The `langfuse` tests require the Langfuse datasets to exist. Generate them first:
-> - Regression cases: `make generate-chatbot-regression-cases CUSTOMER_NAME=<name>`
-> - Answerable questions: `make generate-assessment-dataset CUSTOMER_NAME=<name>`
-
-</details>
-
-
-<details>
-<summary>Click to expand End2End tests</summary>
-Before starting the tests, make sure that the `FRONTEND_URL` and the `BACKEND_URL` are correctly set in the `env.{ENV}` files. 
-
-E2E tests can be done on three levels with combinations of Frontend (FE) and Backend(BE) as shown below:
-
-> <details>
-> <summary><b>FE Local and BE Local</b></summary>
->
-> - **One Command Setup & Test**: 
->   ```bash
->   make e2e-local2local ENV=dev
->   ```
->   Optional To run e2e tests per customer use the initialize-agent endpoint with an origin override. For instance, for innovation office use:
->   ```bash
->   make e2e-local2local ENV=dev INITIALIZE_AGENT_ORIGIN_URL="https://www.unibe.ch/universitaet/organisation/leitung_und_zentralbereich/vizerektorat_forschung_und_innovation/innovation_office/index_ger.html"
->   ```
-> **Note**: Without any origin, the tests are run for the default customer.
->   This command will:
->   - Clone the frontend repository from `main` branch (first time only) or pull latest changes (if exists)
->   - Install/update frontend dependencies
->   - Install Chromium for Playwright
->   - Configure environment variables for both FE and BE
->   - Build and start the backend containers
->   - Start the frontend development server
->   - Run the E2E tests
->   - Clean up and stop the frontend server
->   - If `INITIALIZE_AGENT_ORIGIN_URL` is set, E2E appends it as `origin` to `/initialize-agent`
->
-> - **Individual Commands** (for manual control):
->   - Setup FE only:
->     ```bash
->     make setup-fe-local
->     ```
->     This clones the [Frontend Repository](https://github.com/dsl-unibe-ch/kioskbot_frontend) from `main` branch (first time only), pulls latest changes (if repo exists), installs dependencies, and configures `PUBLIC_API` to match `BACKEND_URL` from `.env.dev`.
->   
->   - Setup BE only:
->     ```bash
->     make setup-be-local
->     ```
->     This installs Chromium and updates `FRONTEND_URL` in `.env.dev` to `http://localhost:5173`.
->   
->   - Stop FE server:
->     ```bash
->     make stop-fe-local
->     ```
->
-> </details>
-
-> <details>
-> <summary><b>FE Local and BE Remote</b></summary>
->
-> <strong>NOTE:</strong> Make sure that KafKa container is up and running locally otherwise the test fails as Kafka Broker is not available. 
->
-> - **One Command Setup & Test**: Run everything with a single command:
->   ```bash
->   # For dev environment
->   make e2e-local2remote ENV=dev
->   
->   # For prod environment
->   make e2e-local2remote ENV=prod
->   ```
->   This will:
->   - Automatically detect your external IP
->   - Update AKS network security group to allow your IP
->   - Deploy/update infrastructure with Terraform
->   - Build and push Docker image to ACR
->   - Deploy/upgrade Helm chart to AKS
->   - Get AKS external IP
->   - Configure frontend to connect to remote backend
->   - Start frontend server
->   - Run E2E tests
->   - Clean up and stop frontend server
->
-> - **Individual Commands** (for manual control or production):
->   - Deploy backend to AKS:
->     ```bash
->     make terraform-deploy-dev
->     # or for production
->     make terraform-deploy-prod
->     ```
->     This runs: terraform plan → apply → output → build image → push image → kubeconfig → helm upgrade → update APIM backend URL write env outputs
->   
->   - Get AKS external IP:
->     ```bash
->     make get-aks-external-ip ENV=dev
->     ```
->   - Update APIM backend URL in {ENV}.tfvars based on AKS external IP: 
->     ```bash
->     make update-apim-backend-url ENV=dev”
->     ```
->   
->   - Setup frontend for remote backend:
->     ```bash
->     make setup-fe-remote ENV=dev
->     ```
->     This configures `PUBLIC_API` and `BACKEND_URL` automatically using the AKS external IP.
->   
->   - Run tests only:
->     ```bash
->     make e2e-local2remote ENV=dev
->     ```
->
-> </details>
-
-> <details>
-> <summary><b>FE Remote and BE Remote</b></summary>
->
-> - **One Command Setup, Deploy & Test**: Deploy backend and run tests against remote frontend:
->   ```bash
->   # For dev environment
->   make e2e-remote2remote ENV=dev FRONTEND_URL=<frontend-url>
->   
->   # For prod environment
->   make e2e-remote2remote ENV=prod FRONTEND_URL=<frontend-url>
->   
->   # Example:
->   make e2e-remote2remote ENV=dev FRONTEND_URL=http://203.0.113.45:5173
->   ```
->   This will:
->   - Deploy/update infrastructure with Terraform
->   - Build and push Docker image to ACR
->   - Deploy/upgrade Helm chart to AKS
->   - Configure test environment with frontend and backend URLs
->   - Run E2E tests from your local machine against both remote services
->
-> - **Individual Commands** (for manual control):
->   - Deploy backend to AKS:
->     ```bash
->     make terraform-deploy-dev
->     # or for production
->     make terraform-deploy-prod
->     ```
->   
->   - Get AKS external IP:
->     ```bash
->     make get-aks-external-ip ENV=dev
->     ```
->   
->   - Configure your remote frontend with the backend IP:
->     ```bash
->     # On your frontend server, set:
->     PUBLIC_API=http://<BACKEND_EXTERNAL_IP>:8000
->     ```
->   
->   - Run tests manually:
->     ```bash
->     ENV=dev PYTHONPATH=$(pwd) pytest -v tests/e2e/
->     ```
->     
->
-> </details>
-
-**Note:** Whenever the backend returns an error, the test saves the request and response details to a snapshot file in `tests/e2e/contract-snapshots` for debugging.
-
-</details>
-
-<details>
-<summary>Click to expand Load tests</summary>
-
-In `.env.{ENV}` you need to set the the address and port where the backend is running, as follows: 
-
-- If your backend is running on your laptop, you should set it to `BACKEND_URL=http://localhost:8000/`. Remember to start the container prior to testing.
-
-- If your backend is running on a Kubernetes cluster, verify that the `BACKEND_URL` is set to the remote url (this is automatically set during the deployment). 
-
-To start a load test with 10 users, where Locust is going to add 1 users per second until it reaches the total number of users, for 3 minutes, run:
-```bash
-make load-tests-dev
+pnpm exec playwright test
+pnpm check
 ```
 
-Then, open your browser at http://localhost:8089 and start the test.
-A chart is created after the tests are run as the following.
+### 2. Answer quality (Langfuse experiments)
 
-![plot](./.assets/load_test_example.jpeg)
-
-Here the chart shows that for every minute, the requests continue to rise as per the predetermined test settings. Since the APIM limits are refreshed every minute, the cycle repeats every minute where initially the failure/s are low for a time period until the APIM limits are reached which causes the failure/s to rise. This is by design, as we intentionally limit the number of requests per minute to the invoke-agent endpoint to mitigate potential attacks. 
-
-The current limits of the APIM are defined in the `scripts/terraform/azure/environments/{ENV}.tfvars.example` files with the help of the variables `apim_initialize_rate_limit_calls` and `apim_initialize_quota_calls`.
-
-After the load test is over, you can check the events on kubernetes:
+Builds and starts the local containers, then runs the `langfuse`-marked tests. Results appear in Langfuse under **Experiments**.
 ```bash
-KUBECONFIG="scripts/terraform/azure/outputs/dev.kubeconfig" kubectl get events -n kioskbot-dev --sort-by='.lastTimestamp' | grep -E "(Scaled|Created|Deleted|SuccessfulCreate|SuccessfulDelete|ScalingReplicaSet)" | tail -30
+make unit-tests CUSTOMER_NAME=bnf
+```
+The Langfuse datasets must exist first:
+- `make generate-chatbot-regression-cases CUSTOMER_NAME=bnf`
+- `make generate-assessment-dataset CUSTOMER_NAME=bnf`
+
+### 3. E2E: local frontend + local backend
+
+```bash
+make e2e-local2local ENV=dev                         # frontend from main
+make e2e-local2local ENV=dev FE_BRANCH=DSLBOT-53     # an unmerged frontend branch
+```
+This target:
+1. sets `BACKEND_URL=http://localhost:8000` in `.env.dev` (**permanently**, see [Gotchas](#gotchas));
+2. clones the frontend (`FE_BRANCH`) and points it at the local backend;
+3. builds and starts the backend containers;
+4. starts the frontend on `http://localhost:5173`;
+5. runs `tests/e2e/` with `?customer_id=$(E2E_CUSTOMER_ID)`.
+
+The local backend still uses Azure OpenAI and Azure AI Search from `.env.dev`.
+
+To stop a frontend left running after a failed test: `make stop-fe-local`.
+
+### 4. E2E: local frontend + dev backend (main pre-prod check)
+
+Deploy the backend to dev first (see [Helm](#helm)). This target only **tests**; it does not deploy anything.
+```bash
+# BACKEND_URL in .env.dev must be the dev APIM URL, not localhost
+make e2e-local2remote ENV=dev
+make e2e-local2remote ENV=dev FE_BRANCH=DSLBOT-53    # test a frontend branch against dev
+```
+The dev APIM allows the origin `http://localhost:5173`, so the local frontend can call the dev backend.
+
+**Manual browser check against dev** (no Makefile, using your own frontend checkout):
+```bash
+cd ../dsl_bot_frontend
+echo "PUBLIC_API=https://apim-db-dev-001.azure-api.net/api" > .env
+pnpm dev --port 5173
+```
+Open `http://localhost:5173/?customer_id=bnf`: log in, ask a question, send feedback, log out and in again (the URL keeps `?customer_id=bnf`). `?customer_id=nope` and a URL without `customer_id` must show "der Kunde konnte nicht ermittelt werden" with copyable error details.
+
+**Backend smoke test with curl:**
+```bash
+API=https://apim-db-dev-001.azure-api.net/api
+curl -s -c c.txt "$API/initialize-agent?customer_id=bnf" | jq                         # 200, customer_name "bnf"
+curl -s -o /dev/null -w '%{http_code}\n' "$API/initialize-agent?customer_id=nope"      # 404
+curl -s -o /dev/null -w '%{http_code}\n' "$API/initialize-agent"                       # 422
+curl -s "$API/customers/bnf/config" | jq                                               # only public fields
+curl -s -b c.txt -X POST "$API/invoke-agent" -H 'Content-Type: application/json' \
+  -d '{"text":"What is the email address of the BNF?"}' | jq .output
+curl -s -b c.txt -X POST "$API/send-feedback" -H 'Content-Type: application/json' \
+  -d '{"rating":1,"comments":"smoke test"}' | jq
 ```
 
-To check the HPA status and history you can run:
+### 5. E2E: prod frontend + prod backend
+
+Run after a prod deploy. Nothing is deployed by this target.
 ```bash
-KUBECONFIG="scripts/terraform/azure/outputs/dev.kubeconfig" kubectl get hpa -n kioskbot-dev && echo "" && KUBECONFIG="scripts/terraform/azure/outputs/dev.kubeconfig" kubectl describe hpa -n kioskbot-dev | grep -A 20 "Events:"
+make e2e-remote2remote ENV=prod FRONTEND_URL=https://baas.dsl.unibe.ch
+```
+The tests open the customer's registered `FRONTEND_ORIGIN` (for `bnf`: `https://baas.dsl.unibe.ch`) with `?customer_id=bnf`, using `BACKEND_URL` from `.env.prod`. The same curl smoke test works with `API=<prod APIM URL>`.
+
+### 6. Load tests
+
+Uses `BACKEND_URL` from `.env.dev` (local container or dev APIM), 10 users for 3 minutes:
+```bash
+make load-tests-dev        # then open http://localhost:8089 and start the test
+```
+Failures rising after a while are expected: APIM rate limits (`apim_*_rate_limit_calls` in `{ENV}.tfvars`) reset every minute.
+
+Inspect scaling in dev afterwards:
+```bash
+KUBECONFIG=scripts/terraform/azure/outputs/dev.kubeconfig kubectl get hpa -n dsl-bot-dev
+KUBECONFIG=scripts/terraform/azure/outputs/dev.kubeconfig kubectl get events -n dsl-bot-dev --sort-by='.lastTimestamp' | tail -30
 ```
 
+---
 
+### Gotchas
 
-</details>
+- **`e2e-local2local` rewrites `BACKEND_URL` in `.env.dev` to `http://localhost:8000` and does not restore it.** Afterwards, `e2e-local2remote` and `load-tests-dev` would silently test your local backend, and `helm-upgrade-dev` would copy the value into the dev Kubernetes secret. Before level 4, level 6 or a deploy, set `BACKEND_URL` in `.env.dev` back to the dev APIM URL by hand. Get the value with:
+  ```bash
+  make terraform-workspace-dev && make terraform-output-var VAR=BACKEND_URL
+  ```
+  Do **not** use `make write-output-to-env-dev` for this: it rebuilds `.env.dev` from `.env.dev.example` and resets non-Azure values such as the Langfuse keys.
+- The E2E targets test the frontend **from GitHub** (`FE_BRANCH`), not your local `dsl_bot_frontend` checkout. Unpushed frontend changes are not tested.
+- A local frontend cannot test the prod backend (prod APIM CORS allows only `https://baas.dsl.unibe.ch`).
+- `default` has no search index; use `bnf` for anything that asks a question.
 
 ## Run the demo
 <details>
@@ -1274,13 +1241,9 @@ KUBECONFIG="scripts/terraform/azure/outputs/dev.kubeconfig" kubectl get hpa -n k
 source .venv/bin/activate
 ```
 
-- Run the demo (uses `DEFAULT_CUSTOMER` from `.env.*`):
+- Run the demo. `CUSTOMER_NAME` is required and must be a registry customer ID whose search index exists (e.g. `bnf`; `default` has no index):
 ```bash
-make run-demo
-```
-- Run the demo for a specific customer:
-```bash
-make run-demo customer_name=bnf
+make run-demo CUSTOMER_NAME=bnf
 ```
 
 </details>
@@ -1301,15 +1264,20 @@ make compose-up-dev
 
 - Start a session (the backend sets a `session_id` cookie in the response):
 ```bash
-curl -s -c cookies.txt http://127.0.0.1:8000/initialize-agent | jq .
+curl -s -c cookies.txt "http://127.0.0.1:8000/initialize-agent?customer_id=default" | jq .
 ```
 
-curl -s -c cookies.txt "https://apim-db-dev-001.azure-api.net/api/initialize-agent?origin=https://www.bnf.unibe.ch/.html" | jq .
+curl -s -c cookies.txt "https://apim-db-dev-001.azure-api.net/api/initialize-agent?customer_id=bnf" | jq .
 curl -s -b cookies.txt -X POST "https://apim-db-dev-001.azure-api.net/api/invoke-agent" -H "Content-Type: application/json" -d '{"text":"What is the email address of the BNF?"}' | jq .
 
-- Start a session with origin (e.g. bnf):
+- Start a session for a specific customer (e.g. bnf). There is no fallback: an unknown `customer_id` returns 404, an inactive one 403:
 ```bash
-curl -s -c cookies.txt "http://127.0.0.1:8000/initialize-agent?origin=https://www.bnf.unibe.ch/.html" | jq .
+curl -s -c cookies.txt "http://127.0.0.1:8000/initialize-agent?customer_id=bnf" | jq .
+```
+
+- Get a customer's public, frontend-safe configuration:
+```bash
+curl -s "http://127.0.0.1:8000/customers/bnf/config" | jq .
 ```
 
 - Interact with the Agent (cookie is sent automatically via `-b cookies.txt`):
@@ -1338,17 +1306,12 @@ curl -s -b cookies.txt -X POST "http://127.0.0.1:8000/send-feedback" -H "Content
 3. **Provision the Infrastructure for Dev Environment**: 
     1. If the infrastructure is not already present, follow the steps mentioned in [Terraform](#terraform) and in [Helm](#helm)
     2. Ensure that the index is correctly populated by using the steps mentioned in [ETL](#etl-pipeline-for-azure-search) Pipeline for Azure Search
-4. **Local Tests**:
-    1. **Unit Tests**: Perform tests as mentioned in the subsection **Unit tests** under [Run the tests](#run-the-tests). 
-    2. **FE Local and BE Local E2E Tests**: Perform tests as mentioned in the subsection **End2End tests/ FE Local and BE Local tests** under [Run the tests](#run-the-tests)
-    3. **Load Tests**: Perform tests for local backend as mentioned in the subsection **Load tests** under [Run the tests](#run-the-tests) 
-5. **Remote Tests**:
-    1. **FE Local and BE Remote E2E Tests**: Perform tests as mentioned in the subsection **End2End tests/ FE Local and BE Remote tests** under [Run the tests](#run-the-tests)  
-    3. **Load Tests**: Perform tests for the backend on Kubernetes as mentioned in the subsection **Load tests** under [Run the tests](#run-the-tests) 
+4. **Local Tests** (see [Testing](#testing)): levels 1 (fast checks), 2 (answer quality), 3 (E2E local frontend + local backend) and 6 (load, local backend).
+5. **Remote Tests**: deploy to dev ([Deploy a new version to dev](#deploy-a-new-version-to-dev)), then levels 4 (E2E local frontend + dev backend) and 6 (load, dev backend).
 6. **Handle test results**:
     1. If tests fail: Fix issues locally, then repeat steps 3–6.
     2. If tests pass: Go ahead with the prod release. 
-7. Follow the steps 4 and 5 for the **prod** environment.
+7. **Prod**: [Promote to prod](#promote-to-prod), then level 5 (E2E prod frontend + prod backend).
 8. **Create the Github Release**: Create a new release on GitHub with the same version as in `pyproject.toml`. Note that the `Generate Release Notes` workflow will generate the release notes after the new release is created.
 9. **Destroy the dev environment using Terraform instructions.**
 10. **Unfreeze the main branch**: Inform the team that the main branch is unfrozen and merges can resume.
@@ -1371,7 +1334,7 @@ curl -s -b cookies.txt -X POST "http://127.0.0.1:8000/send-feedback" -H "Content
 - To inspect messages in the Kafka broker queue, run:
 
 ```bash
-docker exec -it kioskbot-backend-dev-kafka-1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9094 --topic chatbot_logs --from-beginning
+docker exec -it dsl-bot-backend-dev-kafka-1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9094 --topic chatbot_logs --from-beginning
 ```
 
 </details>

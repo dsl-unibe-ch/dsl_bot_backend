@@ -235,3 +235,69 @@ resource "azurerm_api_management_api_operation_policy" "feedback_policy" {
 </policies>
 XML
 }
+
+# Operation 5: Public customer configuration (frontend-safe fields only, DSLBOT-38)
+resource "azurerm_api_management_api_operation" "customer_config" {
+  operation_id        = "customer-config"
+  api_name            = azurerm_api_management_api.bot_api.name
+  api_management_name = azurerm_api_management.apim.name
+  resource_group_name = var.resource_group_name
+  display_name        = "Get Public Customer Config"
+  method              = "GET"
+  url_template        = "/customers/{customer_id}/config"
+
+  template_parameter {
+    name     = "customer_id"
+    type     = "string"
+    required = true
+  }
+
+  response {
+    status_code = 200
+    description = "Success"
+  }
+  response {
+    status_code = 403
+    description = "Customer is not active"
+  }
+  response {
+    status_code = 404
+    description = "Unknown customer"
+  }
+}
+
+# Policy 5: Public customer configuration - same limits as session initialization
+resource "azurerm_api_management_api_operation_policy" "customer_config_policy" {
+  api_name            = azurerm_api_management_api.bot_api.name
+  api_management_name = azurerm_api_management.apim.name
+  resource_group_name = var.resource_group_name
+  operation_id        = azurerm_api_management_api_operation.customer_config.operation_id
+
+  xml_content = <<XML
+<policies>
+    <inbound>
+        <base />
+        <cors allow-credentials="true">
+          <allowed-origins>
+            <origin>${var.frontend_url}</origin>
+          </allowed-origins>
+          <allowed-methods>
+            <method>GET</method>
+            <method>OPTIONS</method>
+          </allowed-methods>
+          <allowed-headers>
+            <header>*</header>
+          </allowed-headers>
+        </cors>
+        <rate-limit-by-key calls="${var.initialize_rate_limit_calls}" renewal-period="60" counter-key="@(context.Request.IpAddress)" />
+        <quota-by-key calls="${var.initialize_quota_calls}" renewal-period="86400" counter-key="@(context.Request.IpAddress)" />
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+</policies>
+XML
+}

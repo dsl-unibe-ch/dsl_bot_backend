@@ -256,3 +256,5 @@ cookies.txt
 /tests/data/*/curated_content_testing_chatbot.xlsx
 /tests/data/langfuse_datasets/
 /tests/data/*/human_annotations.json
+
+.claude/

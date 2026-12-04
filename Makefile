@@ -5,7 +5,6 @@ FE_REPO := https://github.com/dsl-unibe-ch/dsl_bot_frontend
 FE_BRANCH ?= main
 FE_PORT := 5173
 E2E_CUSTOMER_ID ?= bnf
-INITIALIZE_AGENT_ORIGIN_URL = $(shell ENV=$(ENV) PYTHONPATH=$(CURDIR) $(PYTHON) -c "from app.customer_config import get_customer_config; print(get_customer_config('$(E2E_CUSTOMER_ID)').CUSTOMER_ROOT_URLS[0])")
 INTERACTIVE_LOGIN ?= true
 E2E_LOGIN_TIMEOUT_SECONDS ?= 60
 INTERACTIVE_LOGIN_ARGS := $(if $(filter true 1 yes,$(INTERACTIVE_LOGIN)),--headed -s --interactive-login --login-timeout-seconds $(E2E_LOGIN_TIMEOUT_SECONDS),)
@@ -51,11 +50,13 @@ upload-human-annotations:
 	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \
 	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/upload_human_annotations_to_langfuse.py --customer-name $$CUSTOMER_NAME
 
-CUSTOMER_NAME_ARG := $(if $(strip $(CUSTOMER_NAME)),--customer_name $(CUSTOMER_NAME),$(if $(strip $(customer_name)),--customer_name $(customer_name),))
+.PHONY: require-customer-name
+require-customer-name:
+	@test -n "$(strip $(CUSTOMER_NAME))" || { echo "ERROR: Set CUSTOMER_NAME to a registry customer ID (e.g. make run-demo CUSTOMER_NAME=bnf)"; exit 1; }
 
-run-demo: build-image-dev compose-down-dev compose-up-dev
+run-demo: require-customer-name build-image-dev compose-down-dev compose-up-dev
 	@echo $@
-	@ENV=dev PYTHONPATH=$(shell pwd) REDIS_HOST=localhost python demo/demo.py $(CUSTOMER_NAME_ARG)
+	@ENV=dev PYTHONPATH=$(shell pwd) REDIS_HOST=localhost python demo/demo.py --customer_name "$(CUSTOMER_NAME)"
 
 show-last-trace:
 	@echo $@
@@ -230,7 +231,7 @@ e2e-local2local: setup-be-local setup-fe-local build-image-$(ENV) compose-down-$
 	done
 	@echo "Frontend server is ready!"
 	@echo "STEP 2/2: Running E2E tests against local FE and local BE..."
-	@KAFKA_LOGGING_ENABLED=false ENV=$(ENV) PYTHONPATH=$(shell pwd) $(PYTHON) -m pytest -v tests/e2e/ $(INTERACTIVE_LOGIN_ARGS) --frontend-url "$(E2E_LOCAL_FRONTEND_URL)" $(if $(strip $(INITIALIZE_AGENT_ORIGIN_URL)),--origin "$(INITIALIZE_AGENT_ORIGIN_URL)",) || \
+	@KAFKA_LOGGING_ENABLED=false ENV=$(ENV) PYTHONPATH=$(shell pwd) $(PYTHON) -m pytest -v tests/e2e/ $(INTERACTIVE_LOGIN_ARGS) --frontend-url "$(E2E_LOCAL_FRONTEND_URL)" --customer-id "$(E2E_CUSTOMER_ID)" || \
 		(echo "Tests failed, cleaning up..."; $(MAKE) stop-fe-local; exit 1)
 	@echo "Tests completed successfully!"
 	@$(MAKE) stop-fe-local
@@ -323,7 +324,7 @@ e2e-local2remote:
 	echo "Using frontend URL from the customer registry"; \
 	echo "Using BACKEND_URL=$$BACKEND_URL_VAL"
 	@echo "Running E2E tests with local FE and remote BE..."
-	@KAFKA_LOGGING_ENABLED=false ENV=$(ENV) PYTHONPATH=$(shell pwd) $(PYTHON) -m pytest -v tests/e2e/ $(INTERACTIVE_LOGIN_ARGS) --frontend-url "$(E2E_LOCAL_FRONTEND_URL)" $(if $(strip $(INITIALIZE_AGENT_ORIGIN_URL)),--origin "$(INITIALIZE_AGENT_ORIGIN_URL)",) || \
+	@KAFKA_LOGGING_ENABLED=false ENV=$(ENV) PYTHONPATH=$(shell pwd) $(PYTHON) -m pytest -v tests/e2e/ $(INTERACTIVE_LOGIN_ARGS) --frontend-url "$(E2E_LOCAL_FRONTEND_URL)" --customer-id "$(E2E_CUSTOMER_ID)" || \
 		(echo "Tests failed, cleaning up..."; $(MAKE) stop-fe-local; exit 1)
 	@$(MAKE) stop-fe-local
 	@rm -f .fe-server.log
@@ -354,7 +355,7 @@ e2e-remote2remote:
 	echo "BACKEND_URL=$$BACKEND_URL" >> .env.$(ENV).tmp; \
 	mv .env.$(ENV).tmp .env.$(ENV)
 	@echo "Step 2/2: Running E2E tests against remote FE and remote BE..."
-	@KAFKA_LOGGING_ENABLED=false ENV=$(ENV) PYTHONPATH=$(shell pwd) $(PYTHON) -m pytest -v tests/e2e/ $(INTERACTIVE_LOGIN_ARGS) --origin "$(FRONTEND_URL)" || \
+	@KAFKA_LOGGING_ENABLED=false ENV=$(ENV) PYTHONPATH=$(shell pwd) $(PYTHON) -m pytest -v tests/e2e/ $(INTERACTIVE_LOGIN_ARGS) --customer-id "$(E2E_CUSTOMER_ID)" || \
 		(echo "Tests failed!"; exit 1)
 	@echo ""
 	@echo "========================================"
