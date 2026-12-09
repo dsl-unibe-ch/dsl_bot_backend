@@ -85,16 +85,49 @@ def _generate_from_chunk(
     n_questions: int,
 ) -> list[dict]:
     """Call the LLM for a single text chunk."""
-    prompt = (
-        f"Generate {n_questions} relevant questions and their answers "
-        "based on the provided source documents. "
-        "Every answer must be directly supported by the text — do not include questions "
-        "whose answers are not present. "
-        "For each answer, list the supporting sources using only document_id values "
-        "from the provided documents. For each source, extract the verbatim "
-        "supporting sentences from that document. "
-        "Return only the structured JSON — no extra commentary."
-    )
+    # Previous prompt (kept for reference):
+    # prompt = (
+    #     f"Generate {n_questions} relevant questions and their answers "
+    #     "based on the provided source documents. "
+    #     "Every answer must be directly supported by the text — do not include questions "
+    #     "whose answers are not present. "
+    #     "For each answer, list the supporting sources using only document_id values "
+    #     "from the provided documents. For each source, extract the verbatim "
+    #     "supporting sentences from that document. "
+    #     "Return only the structured JSON — no extra commentary."
+    # )
+
+    prompt = f"""Generate {n_questions} relevant questions and their answers based on the provided source documents.
+                Every answer must be directly supported by the text — do not include questions whose answers are not present.
+                For each answer, list the supporting sources using only document_id values from the provided documents.
+                For each source, extract the verbatim supporting sentences from that document.
+                Return only the structured JSON — no extra commentary.
+
+                The questions should sound like real people contacting BNF, rather than
+                questions from a textbook or an examination.
+
+                Imagine different realistic users, where supported by the source documents:
+                - A person looking for work who wants to understand whether BNF suits their situation.
+                - Someone referred by the RAV or another institution who needs to know the next steps.
+                - A participant asking about their project, courses, advice or practical arrangements.
+                - An adviser from a referring institution asking about registration or requirements.
+                - An organisation interested in hosting a BNF project.ß
+
+                Prefer practical questions where someone wants to:
+                - Check whether an offer or requirement applies to their personal situation.
+                - Understand how to register and what documents to provide.
+                - Find the right contact or responsible institution.
+                - Understand the next step, timing, costs or conditions.
+                - Resolve a concrete question about participation or a project.
+
+                Vary the wording and level of detail. Include both short everyday questions
+                and questions that briefly describe a personal situation.
+
+                Avoid exam-style wording such as:
+                "List the requirements for..."
+                "According to the document..."
+                "What does the text state about..."
+                """
     completion = client.beta.chat.completions.parse(
         model=config.AZURE_OPENAI_CHAT_DEPLOYMENT,
         messages=[

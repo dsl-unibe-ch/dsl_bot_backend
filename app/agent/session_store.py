@@ -80,7 +80,7 @@ def save_session(
         }
     )
     key = f"session:{session_id}"
-    get_redis().setex(key, settings.REDIS_SESSION_TTL_SECONDS, payload)
+    get_redis().set(key, payload, ex=settings.REDIS_SESSION_TTL_SECONDS)
     logger.debug(
         "Session %s saved to Redis (%d messages)", session_id, len(chat_history)
     )

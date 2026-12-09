@@ -230,65 +230,64 @@ The list of customers can be found in `app/agent/utils.py` under the `customer_n
 
 </details>
 
-## Generate assessment dataset for the RAG Agent
-<details>
-<summary>Click to expand</summary>
+## Assessment datasets
 
-The script reads the knowledge base Excel file for a given customer, generates answerable question–answer pairs (with verbatim supporting sentences), saves them locally as JSONL for review. A separate upload script sends the saved dataset to Langfuse. This dataset is used by `test_rag_agent_answerable_questions.py` to evaluate RAG agent correctness.
+There are three assessment datasets in Langfuse: a human-annotated dataset based on reviewed Content Testing answers, an AI-generated question–answer dataset based on the customer's knowledge base, and a regression dataset based on user logs to test scope, language and retrieval behaviour.
 
-### Prerequisites
+Keep dataset files directly in `tests/data/<CUSTOMER_NAME>/` (downloaded user logs are stored separately as described below); they remain excluded from Git. Run the commands from the repository root with the virtual environment activated. Configure `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_API_KEY` (secret key), and `LANGFUSE_HOST` in `.env.dev` for uploads.
 
-Place the knowledge base workbook at:
-```
-tests/data/<CUSTOMER_NAME>/processed_data.xlsx
-```
-The workbook must contain a `text` column with the document content.
-
-### Run
-
-```bash
-# Generate and save locally
-make generate-assessment-dataset CUSTOMER_NAME=bnf
-
-# After reviewing the generated JSONL, upload it
-make upload-ai-assessment-dataset CUSTOMER_NAME=bnf
-```
-
-### What it produces
-
-- **Local JSONL**: `tests/data/<CUSTOMER_NAME>/generated_answerable_questions.jsonl`  
-  Each line is a JSON object with `question`, `groundtruth_answer`, and `supporting_sentences`.
-
-- **Langfuse dataset**: `<CUSTOMER_NAME>_answerable_questions`  
-  Each item has `input: {question}`, `expected_output: {groundtruth_answer}`, and `metadata: {customer_name}`. Supporting sentences are currently saved locally only.
-
-If the combined text exceeds the model's context window it is automatically split into chunks and questions are generated per chunk.
-
-</details>
-
-## Upload human-annotated assessment dataset
+### 1. Human-annotated dataset
 
 <details>
 <summary>Click to expand</summary>
 
-Keep the original Content Testing Excel in `tests/data/<CUSTOMER_NAME>/`. Manually curate it, then save the reviewed file as `curated_content_testing_chatbot.xlsx` in `tests/data/<CUSTOMER_NAME>/`.
+Manually curate the original Content Testing Excel and save the reviewed file as `tests/data/<CUSTOMER_NAME>/curated_content_testing_chatbot.xlsx`.
 
-### Prerequisites
-
-- Place the reviewed Content Testing Excel at `tests/data/<CUSTOMER_NAME>/curated_content_testing_chatbot.xlsx`.
-- Configure `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_API_KEY` (secret key), and `LANGFUSE_HOST` in `.env.dev`.
-
-### Run
-
-e.g. for BNF run
 ```bash
 make upload-human-annotations CUSTOMER_NAME=bnf
 ```
 
-### What it produces
+This saves `tests/data/<CUSTOMER_NAME>/human_annotations.json` and uploads the questions and expected answers to `human_annotated_dataset` on Langfuse.
 
-- **Local JSON:** `tests/data/<CUSTOMER_NAME>/human_annotations.json`
-- **Langfuse dataset:** `human_annotated_dataset`
+</details>
+
+### 2. AI-generated dataset
+
+<details>
+<summary>Click to expand</summary>
+
+Copy `processed_data.xlsx` from the relevant ETL run into `tests/data/<CUSTOMER_NAME>/`. 
+
+```bash
+# Generate and save locally
+make generate-assessment-dataset CUSTOMER_NAME=bnf
+```
+
+This command uses an LLM to generate questions and expected answers from the documents in `processed_data.xlsx`. The results are saved locally for review: `tests/data/<CUSTOMER_NAME>/generated_answerable_questions.jsonl`. Each entry contains `question`, `groundtruth_answer`, `supporting_sentences`, and `supporting_sources`, linking passages to document IDs, titles, and URLs. 
+
+```bash
+# Upload the saved dataset after review
+make upload-ai-assessment-dataset CUSTOMER_NAME=bnf
+```
+
+Uploads to the Langfuse dataset:`<CUSTOMER_NAME>_answerable_questions` with `input.question`, `expected_output.groundtruth_answer`, and metadata containing `customer_name` and `supporting_sources`. This dataset is used by `test_rag_agent_answerable_questions.py`. See [Run the tests](#run-the-tests) for test execution instructions.
+
+</details>
+
+### 3. Regression dataset
+
+<details>
+<summary>Click to expand</summary>
+
+Download the user logs first (see [Download production user logs](#download-production-user-logs)). The input file is `tests/data/downloaded_prod_logs/<CUSTOMER_NAME>.xlsx`. 
+
+```bash
+ENV=dev make generate-chatbot-regression-cases CUSTOMER_NAME=bnf
+```
+
+This command uses an LLM to generate behavioural test cases from the logged interactions, covering scope, language and retrieval. It saves `tests/data/<CUSTOMER_NAME>/regression_cases.jsonl` and automatically uploads the cases to the Langfuse dataset `<CUSTOMER_NAME>_regression_cases`.
+
+This dataset is used by `test_rag_routing_regression.py`. See [Run the tests](#run-the-tests) for test execution instructions.
 
 </details>
 
@@ -316,33 +315,6 @@ ENV=prod make download-user-logs
 ### Prerequisites
 
 - `AZURE_STORAGE_ACCOUNT_PRIMARY_CONNECTION_STRING` and `AZURE_CONTAINER_STORAGE_NAME` must be set in `.env.prod` (populated automatically by `make write-output-to-env-prod`).
-
-</details>
-
-## Generate chatbot regression cases
-
-<details>
-<summary>Click to expand</summary>
-
-Reads the downloaded prod-log Excel for a given customer, uses an LLM to label each interaction (scope, language, retrieval), saves the cases locally as JSONL, and uploads them to a Langfuse dataset.
-
-These cases are used by `test_rag_routing_regression.py` to run behavioural regression tests.
-
-### Prerequisites
-
-Run `make download-user-logs` first so the input Excel files exist.
-
-### Run
-
-```bash
-make generate-chatbot-regression-cases CUSTOMER_NAME=bnf
-```
-
-### What it produces
-
-- **Local JSONL**: `tests/data/<CUSTOMER_NAME>/regression_cases.jsonl`
-- **Langfuse dataset**: `<CUSTOMER_NAME>_regression_cases`  
-  Each item has `input: {message, history}`, `expected_output: {scope_label, same_language, should_retrieve}`.
 
 </details>
 

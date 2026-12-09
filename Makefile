@@ -40,6 +40,7 @@ upload-customer-registry:
 		--manifest-container "$(CUSTOMER_REGISTRY_MANIFEST_CONTAINER)" \
 		--customer-container-prefix "$(CUSTOMER_REGISTRY_CONTAINER_PREFIX)"
 
+.PHONY: generate-assessment-dataset
 generate-assessment-dataset:
 	@echo $@
 	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \

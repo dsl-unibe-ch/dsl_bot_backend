@@ -94,6 +94,7 @@ class ChatBot:
         self.enable_agentic_search = customer_config.BACKEND_ENABLE_AGENTIC_SEARCH
         self.current_retrieval_count = 0
         self.current_agent_action_count = 0
+        self._last_checked_retrieval_count: int | None = None
         self._agentic_trace: list[AgenticTrace] = []
         self._agentic_step_number = 0
         self._latest_retrieved_sources: list[Source] = []
@@ -354,6 +355,7 @@ class ChatBot:
         """Execute the LangChain v1 agent loop and return output plus sources."""
         self.current_retrieval_count = 0
         self.current_agent_action_count = 0
+        self._last_checked_retrieval_count = None
         self._reset_agentic_trace(query_text)
         self._latest_retrieved_sources = []
         self._latest_retrieved_docs_for_chain = []
@@ -553,11 +555,14 @@ class ChatBot:
         """Check if the query should be stopped or continued."""
         self.current_agent_action_count += 1
         should_continue = (
-            self.current_retrieval_count < self.max_num_retrievals
+            self.current_retrieval_count != self._last_checked_retrieval_count
+            and self.current_retrieval_count < self.max_num_retrievals
             and self.current_agent_action_count < self.max_agent_actions
         )
         if should_continue:
             decision_reason = "Within retrieval/action budgets. Continue."
+        elif self.current_retrieval_count == self._last_checked_retrieval_count:
+            decision_reason = "No new retrieval since the previous stop check."
         elif self.current_retrieval_count >= self.max_num_retrievals:
             decision_reason = (
                 f"Reached AGENTIC_MAX_NUM_RETRIEVALS={self.max_num_retrievals}."
@@ -566,6 +571,7 @@ class ChatBot:
             decision_reason = (
                 f"Reached AGENTIC_MAX_NUM_ACTIONS={self.max_agent_actions}."
             )
+        self._last_checked_retrieval_count = self.current_retrieval_count
         self._append_agentic_trace(
             tool_name="check_stop_or_continue",
             tool_input_summary=(
