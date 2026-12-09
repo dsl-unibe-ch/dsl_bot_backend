@@ -9,11 +9,9 @@ class QueryInput(BaseModel):
 
     Args:
         text: The text of the query
-        origin: Optional origin for customer resolution
     """
 
     text: str
-    origin: str | None = None
 
 
 class Source(BaseModel):

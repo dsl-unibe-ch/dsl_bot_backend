@@ -10,7 +10,7 @@ from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient
 
 from app.config import settings
-from app.customer_registry import CustomerRegistryEntry
+from app.customer_registry import CustomerRegistryEntry, LifecycleStatus
 from app.customer_registry_provider import (
     AzureBlobCustomerRegistryProvider,
     CustomerRegistryProvider,
@@ -62,36 +62,31 @@ def get_customer_config(customer_id: str) -> CustomerConfig:
         raise ValueError(message) from exc
 
 
-def get_customer_id_from_index_name(index_name: str) -> str | None:
-    """Resolve a customer ID from its exact registered search index name."""
-    for config in _load_all_customer_configs().values():
-        if index_name == config.SEARCH_INDEX_NAME:
-            return config.CUSTOMER_ID
-    return None
+class CustomerNotFoundError(LookupError):
+    """Raised when a customer ID is not in the registry."""
 
 
-def get_customer_id_from_url(url: str) -> str | None:
-    """Resolve a customer ID whose registered URL is a substring of ``url``."""
-    for config in _load_all_customer_configs().values():
-        if config.FRONTEND_ORIGIN and str(config.FRONTEND_ORIGIN) in url:
-            return config.CUSTOMER_ID
-        for root_url in config.CUSTOMER_ROOT_URLS:
-            if str(root_url) in url:
-                return config.CUSTOMER_ID
-    return None
+class CustomerNotActiveError(PermissionError):
+    """Raised when a customer exists but its lifecycle status is not active."""
 
 
-def resolve_customer_id(url: str | None) -> str:
-    """Resolve a customer_id from an origin URL, falling back to FALLBACK_CUSTOMER_ID.
+def get_active_customer_config(customer_id: str) -> CustomerConfig:
+    """Return the config for an exact, active customer ID.
 
-    Callers should use this instead of repeating an
-    "get_customer_id_from_url(...) or <default>" check themselves.
+    There is deliberately no fallback customer: an unknown or inactive
+    customer must be reported to the caller, never silently replaced.
     """
-    if url:
-        customer_id = get_customer_id_from_url(url)
-        if customer_id:
-            return customer_id
-    return settings.FALLBACK_CUSTOMER_ID
+    config = _load_all_customer_configs().get(customer_id)
+    if config is None:
+        message = f"Unknown customer_id '{customer_id}'."
+        raise CustomerNotFoundError(message)
+    if config.LIFECYCLE_STATUS != LifecycleStatus.ACTIVE:
+        message = (
+            f"Customer '{customer_id}' is not active "
+            f"(status: {config.LIFECYCLE_STATUS})."
+        )
+        raise CustomerNotActiveError(message)
+    return config
 
 
 def all_frontend_urls() -> list[str]:

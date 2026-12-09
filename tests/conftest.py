@@ -28,16 +28,16 @@ os.environ.setdefault("LANGFUSE_BASE_URL", settings.LANGFUSE_HOST or "")
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Register custom pytest CLI options."""
     parser.addoption(
-        "--origin",
+        "--customer-id",
         action="store",
         default="",
-        help="Optional origin URL appended to initialize-agent during E2E tests.",
+        help="Registry customer ID passed to the frontend as ?customer_id= in E2E tests.",
     )
     parser.addoption(
         "--frontend-url",
         action="store",
         default="",
-        help="Frontend server to open; customer identity still comes from --origin.",
+        help="Frontend server to open; customer identity still comes from --customer-id.",
     )
     parser.addoption(
         "--interactive-login",

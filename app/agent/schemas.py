@@ -13,6 +13,14 @@ class StartSessionResponse(BaseModel):
     customer_name: str
 
 
+class PublicCustomerConfig(BaseModel):
+    """Frontend-safe customer configuration. Add fields here only if public."""
+
+    customer_id: str
+    full_name: str
+    login_required: bool
+
+
 class FeedbackResponse(BaseModel):
     """Response model for the send_feedback endpoint."""
 
