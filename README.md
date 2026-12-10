@@ -88,8 +88,8 @@ Cookie behaviour is controlled by two explicit `.env.*` variables, not hardcoded
 
 </details>
 
-## Validate the customer registry
-
+### Validate the customer registry
+<details>
 Validate every local customer file, including duplicate IDs, filename matching,
 fallback existence, and unique frontend origins and search index names:
 
@@ -118,8 +118,11 @@ per customer. The dev and prod workspaces create the API workload identities
 and container-scoped reader roles. Terraform derives customer IDs from the
 filenames in `customer_config/`, so adding a validated `<customer_id>.env` file
 also declares its container.
+</details>
+
 
 ## Onboard a new customer
+<details>
 
 This is the complete backend registry workflow. It assumes the shared Azure
 infrastructure and Kubernetes environments have already been deployed; see
@@ -215,6 +218,7 @@ KUBECONFIG=scripts/terraform/azure/outputs/prod.kubeconfig \
   -n dsl-bot-prod --timeout=5m
 ```
 
+</details>
 
 ## ETL pipeline for Azure Search
 <details>
@@ -387,6 +391,38 @@ KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig helm history dsl-bot
 KUBECONFIG=scripts/terraform/azure/outputs/{ENV}.kubeconfig helm rollback dsl-bot-backend-{ENV} -n dsl-bot-{ENV}
 make update-apim-backend-url ENV={ENV} && make terraform-plan-{ENV}   # review, then make terraform-apply-{ENV}
 ```
+
+### Stop and start the dev cluster
+
+To reduce costs, stop the dev cluster when you are done developing, and start it again before you use it. The dev AKS cluster (`aks-db-dev-001` in `rg-db-dev-001`) runs two nodes. `az aks stop` releases the node VMs and keeps the cluster configuration, deployments and secrets. 
+
+Prerequisites: PIM group activated, `make az-login`. For the checks after a start you also need `scripts/terraform/azure/outputs/dev.kubeconfig` (`make kubeconfig-dev`) and `.env.dev` with `BACKEND_URL` set to the dev APIM URL.
+
+```bash
+make aks-status-dev   # power state and provisioning state
+make aks-stop-dev     # stop the cluster (a few minutes)
+make aks-start-dev    # start it and run the checks below
+make aks-check-dev    # only the checks, e.g. after updating APIM
+```
+
+`make aks-start-dev` waits until the cluster is `Running`, then:
+
+1. waits until the nodes and all deployments in `dsl-bot-dev` are ready;
+2. compares the LoadBalancer external IP with `apim_backend_url` in `dev.tfvars`. If the IP changed, it runs `make update-apim-backend-url ENV=dev` and prints the Terraform commands that apply the change to APIM (`make terraform-workspace-dev`, `make terraform-plan-dev`, `make terraform-apply-dev`). It does not apply Terraform itself;
+3. calls `{BACKEND_URL}/health` through APIM.
+
+Use `make aks-start-dev AKS_START_CHECKS=false` to start the cluster without the checks.
+
+The targets only work on dev. With `ENV=prod`, or a cluster or resource group name containing `prod`, they stop with an error before calling Azure.
+
+**Limits:**
+
+- The load balancer and its public IP are not released. They keep costing a little while the cluster is stopped.
+- Azure keeps a stopped cluster's state for up to 12 months. After that, the state can't be recovered and the cluster must be recreated with Terraform and Helm.
+- Wait 15–30 minutes after a stop before starting again (Azure recommendation).
+- A stopped cluster accepts only start or delete. Stop/start doesn't change the Terraform configuration, but the user pool autoscaler (`min_count = 1`, `max_count = 2`) can come back with a different node count. Check `make terraform-plan-dev` after a start before applying anything.
+- In regions short of capacity, a start can fail. Retry later.
+- Never use these targets for prod.
 </details>
 
 ## Terraform
