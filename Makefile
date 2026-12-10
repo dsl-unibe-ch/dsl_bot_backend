@@ -434,6 +434,10 @@ help:
 	@echo "  make helm-dashboard-port        # port-forward 8443->443"
 	@echo "  make helm-dashboard-uninstall   # uninstall dashboard"
 	@echo "  make get-aks-credentials # configures the local kubectl to connect to the AKS cluster"
+	@echo "\nDev AKS cluster power (dev only, refuses prod):"
+	@echo "  make aks-status-dev     # show whether the dev cluster is running"
+	@echo "  make aks-stop-dev       # stop the dev cluster (releases node VMs)"
+	@echo "  make aks-start-dev      # start it, wait for pods, check LoadBalancer IP and APIM"
 	@echo "\nGlobal workspace (never destroy):"
 	@echo "  make terraform-plan-global   # plan shared Storage & ACR"
 	@echo "  make terraform-apply-global  # apply shared Storage & ACR"
@@ -839,6 +843,140 @@ get-aks-credentials:
 	AKS_NAME=$$($(MAKE) --no-print-directory terraform-output-var VAR=AKS_CLUSTER_NAME 2>/dev/null) ; \
 	echo "az aks get-credentials --resource-group $$RG_NAME --name $$AKS_NAME --overwrite-existing" ; \
 	az aks get-credentials --resource-group $$RG_NAME --name $$AKS_NAME --overwrite-existing
+
+
+# ---- Stop/start the dev AKS cluster to cut idle cost ----
+# `az aks stop` releases the node VMs and keeps the cluster configuration,
+# deployments and secrets; `az aks start` restores them. Dev only: every target
+# refuses to run when ENV is not dev or the cluster/resource group looks like prod.
+AKS_DEV_RESOURCE_GROUP     ?= rg-db-dev-001
+AKS_DEV_CLUSTER_NAME       ?= aks-db-dev-001
+AKS_DEV_NAMESPACE          ?= dsl-bot-dev
+AKS_START_TIMEOUT_SECONDS  ?= 900
+# Set to false to only start the cluster, without the pod/IP/APIM checks (they need the dev kubeconfig and .env.dev).
+AKS_START_CHECKS           ?= true
+
+.PHONY: aks-require-dev aks-status-dev aks-stop-dev aks-start-dev aks-check-dev
+
+aks-require-dev:
+	@if [ "$(ENV)" != "dev" ]; then \
+		echo "ERROR: the aks-*-dev targets only work on dev (got ENV=$(ENV)). Nothing was changed." >&2; \
+		exit 1; \
+	fi; \
+	case "$(AKS_DEV_CLUSTER_NAME) $(AKS_DEV_RESOURCE_GROUP)" in \
+		*prod*) echo "ERROR: refusing to touch '$(AKS_DEV_CLUSTER_NAME)' in '$(AKS_DEV_RESOURCE_GROUP)': it looks like prod. Nothing was changed." >&2; exit 1 ;; \
+	esac; \
+	command -v az >/dev/null 2>&1 || { echo "ERROR: Azure CLI (az) not found." >&2; exit 1; }
+
+aks-status-dev: aks-require-dev
+	@az aks show --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" \
+		--query "{cluster:name, powerState:powerState.code, provisioningState:provisioningState}" -o table
+
+aks-stop-dev: aks-require-dev
+	@POWER=$$(az aks show --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" --query powerState.code -o tsv) || exit 1; \
+	if [ "$$POWER" = "Stopped" ]; then \
+		echo "$(AKS_DEV_CLUSTER_NAME) is already stopped."; \
+	else \
+		echo "Stopping $(AKS_DEV_CLUSTER_NAME) in $(AKS_DEV_RESOURCE_GROUP) (takes a few minutes)..."; \
+		az aks stop --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" || exit 1; \
+	fi
+	@$(MAKE) --no-print-directory aks-status-dev
+
+aks-start-dev: aks-require-dev
+	@POWER=$$(az aks show --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" --query powerState.code -o tsv) || exit 1; \
+	if [ "$$POWER" = "Running" ]; then \
+		echo "$(AKS_DEV_CLUSTER_NAME) is already running."; \
+	else \
+		echo "Starting $(AKS_DEV_CLUSTER_NAME) in $(AKS_DEV_RESOURCE_GROUP) (takes a few minutes)..."; \
+		az aks start --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" || exit 1; \
+	fi; \
+	echo "Waiting until the cluster is Running/Succeeded..."; \
+	DEADLINE=$$(( $$(date +%s) + $(AKS_START_TIMEOUT_SECONDS) )); \
+	while :; do \
+		STATE=$$(az aks show --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" --query "[powerState.code, provisioningState]" -o tsv | tr '\n\t' '  '); \
+		case "$$STATE" in "Running Succeeded"*) break ;; esac; \
+		if [ $$(date +%s) -ge $$DEADLINE ]; then echo "ERROR: cluster not ready after $(AKS_START_TIMEOUT_SECONDS)s (state: $$STATE)" >&2; exit 1; fi; \
+		sleep 15; \
+	done
+	@$(MAKE) --no-print-directory aks-status-dev
+	@if [ "$(AKS_START_CHECKS)" = "true" ]; then \
+		$(MAKE) --no-print-directory aks-check-dev; \
+	else \
+		echo "AKS_START_CHECKS=$(AKS_START_CHECKS): skipping pod, LoadBalancer IP and APIM checks."; \
+	fi
+
+# Post-start checks: pods ready, LoadBalancer IP still matches APIM, APIM reaches the backend.
+aks-check-dev: aks-require-dev
+	@STATE=$$(az aks show --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" --query "[powerState.code, provisioningState]" -o tsv | tr '\n\t' '  ') || exit 1; \
+	case "$$STATE" in \
+		"Running Succeeded"*) ;; \
+		*) echo "ERROR: $(AKS_DEV_CLUSTER_NAME) is not running (power/provisioning state: $$STATE). Start it with 'make aks-start-dev'." >&2; exit 1 ;; \
+	esac
+	@KUBECONFIG_FILE=$(TF_DIR)/outputs/dev.kubeconfig; \
+	test -f "$$KUBECONFIG_FILE" || { echo "ERROR: $$KUBECONFIG_FILE not found. Run 'make kubeconfig-dev' first." >&2; exit 1; }; \
+	export KUBECONFIG="$$KUBECONFIG_FILE"; \
+	SERVER=$$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'); \
+	EXPECTED=$$(az aks show --resource-group "$(AKS_DEV_RESOURCE_GROUP)" --name "$(AKS_DEV_CLUSTER_NAME)" --query fqdn -o tsv); \
+	case "$$SERVER" in \
+		*"$$EXPECTED"*) ;; \
+		*) echo "ERROR: $$KUBECONFIG_FILE points to $$SERVER, but the cluster's API server is $$EXPECTED. Refresh it with 'make terraform-workspace-dev && make kubeconfig-dev'." >&2; exit 1 ;; \
+	esac; \
+	echo "Waiting for nodes to be Ready..."; \
+	kubectl wait --for=condition=Ready nodes --all --timeout=10m || exit 1; \
+	echo "Waiting for the workload identity webhook (API pods can't be created without it)..."; \
+	for i in $$(seq 1 40); do \
+		[ -n "$$(kubectl get endpoints azure-wi-webhook-webhook-service -n kube-system -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null)" ] && break; \
+		sleep 15; \
+	done; \
+	for DEPLOY in $$(kubectl get deployments -n "$(AKS_DEV_NAMESPACE)" -o name); do \
+		if [ "$$(kubectl get "$$DEPLOY" -n "$(AKS_DEV_NAMESPACE)" -o jsonpath='{.status.conditions[?(@.type=="ReplicaFailure")].status}')" = "True" ]; then \
+			echo "$$DEPLOY failed to create pods while the cluster was starting; restarting it."; \
+			kubectl rollout restart "$$DEPLOY" -n "$(AKS_DEV_NAMESPACE)" || exit 1; \
+		fi; \
+	done; \
+	echo "Waiting for deployments in $(AKS_DEV_NAMESPACE) to be ready..."; \
+	for DEPLOY in $$(kubectl get deployments -n "$(AKS_DEV_NAMESPACE)" -o name); do \
+		kubectl rollout status "$$DEPLOY" -n "$(AKS_DEV_NAMESPACE)" --timeout=10m || exit 1; \
+	done; \
+	echo "Backend pods are ready."
+	@echo "Checking the LoadBalancer external IP against apim_backend_url..."; \
+	TFVARS_FILE=$(TF_DIR)/environments/dev.tfvars; \
+	CONFIGURED_URL=$$(sed -n 's/^apim_backend_url[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$$TFVARS_FILE" 2>/dev/null | tail -1); \
+	CURRENT_IP=""; \
+	for i in $$(seq 1 20); do \
+		CURRENT_IP=$$($(MAKE) --no-print-directory get-aks-external-ip ENV=dev 2>/dev/null) && [ -n "$$CURRENT_IP" ] && break; \
+		sleep 15; \
+	done; \
+	if [ -z "$$CURRENT_IP" ]; then \
+		echo "ERROR: the LoadBalancer has no external IP yet. Check: KUBECONFIG=$(TF_DIR)/outputs/dev.kubeconfig kubectl get svc -n $(AKS_DEV_NAMESPACE)" >&2; \
+		exit 1; \
+	fi; \
+	CURRENT_URL="http://$$CURRENT_IP:8000"; \
+	if [ -z "$$CONFIGURED_URL" ]; then \
+		echo "WARNING: apim_backend_url not found in $$TFVARS_FILE; cannot compare. Current backend URL: $$CURRENT_URL"; \
+	elif [ "$$CONFIGURED_URL" != "$$CURRENT_URL" ]; then \
+		echo "WARNING: the LoadBalancer IP changed ($$CONFIGURED_URL -> $$CURRENT_URL). APIM still points to the old IP."; \
+		$(MAKE) --no-print-directory update-apim-backend-url ENV=dev || exit 1; \
+		echo "Updated apim_backend_url in $$TFVARS_FILE. To apply it to APIM, run:"; \
+		echo "  make terraform-workspace-dev"; \
+		echo "  make terraform-plan-dev     # review: only the APIM backend URL should change"; \
+		echo "  make terraform-apply-dev"; \
+		echo "Then check again with: make aks-check-dev"; \
+		exit 0; \
+	else \
+		echo "LoadBalancer IP unchanged ($$CURRENT_URL); APIM needs no update."; \
+	fi; \
+	BACKEND_URL=$$(grep -E '^BACKEND_URL=' .env.dev 2>/dev/null | cut -d'=' -f2- | tr -d '"' | sed 's:/*$$::'); \
+	case "$$BACKEND_URL" in \
+		""|*localhost*|*127.0.0.1*) echo "BACKEND_URL in .env.dev is not the APIM URL; skipping the APIM health check."; exit 0 ;; \
+	esac; \
+	echo "Calling $$BACKEND_URL/health through APIM..."; \
+	for i in $$(seq 1 10); do \
+		if curl -fsS --max-time 20 "$$BACKEND_URL/health"; then echo; echo "Dev backend is reachable through APIM."; exit 0; fi; \
+		sleep 15; \
+	done; \
+	echo "ERROR: $$BACKEND_URL/health did not answer. Check the API pods and APIM." >&2; \
+	exit 1
 
 
 download-user-logs:
