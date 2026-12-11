@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
 from openai import AzureOpenAI
@@ -23,8 +24,12 @@ _handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
 logger.addHandler(_handler)
 
 NUMBER_OF_QUESTIONS = 100
-# Stay well under the 272K token model limit (~4 chars/token, leave room for prompt + response)
-MAX_CHARS_PER_CHUNK = 750_000
+# Small chunks keep each call fast (less input, fewer output tokens) and spread
+# questions across all documents. Chunks are processed in parallel.
+MAX_CHARS_PER_CHUNK = 80_000
+MAX_WORKERS = 6
+# Per-request timeout; the client retries a timed-out request (max_retries=2).
+REQUEST_TIMEOUT_SECONDS = 300
 
 
 class SupportingSource(BaseModel):
@@ -54,6 +59,7 @@ def make_client(config: Settings) -> AzureOpenAI:
         azure_endpoint=config.AZURE_OPENAI_ENDPOINT,
         api_key=config.AZURE_OPENAI_PRIMARY_KEY,
         api_version=config.AZURE_OPENAI_CHAT_API_VERSION,
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
 
 
@@ -111,7 +117,7 @@ def _generate_from_chunk(
                 - Someone referred by the RAV or another institution who needs to know the next steps.
                 - A participant asking about their project, courses, advice or practical arrangements.
                 - An adviser from a referring institution asking about registration or requirements.
-                - An organisation interested in hosting a BNF project.ß
+                - An organisation interested in hosting a BNF project.
 
                 Prefer practical questions where someone wants to:
                 - Check whether an offer or requirement applies to their personal situation.
@@ -142,15 +148,25 @@ def _generate_from_chunk(
         return []
     cases = []
     for qa in parsed.questions_answers:
-        supporting_sources = [
-            {
-                "document_id": source.document_id,
-                "title": sources_by_id[source.document_id]["title"],
-                "url": sources_by_id[source.document_id]["url"],
-                "supporting_sentences": source.supporting_sentences,
-            }
-            for source in qa.supporting_sources
-        ]
+        supporting_sources = []
+        for source in qa.supporting_sources:
+            known = sources_by_id.get(source.document_id)
+            if known is None:
+                logger.warning(
+                    "Dropping unknown document_id %r returned by the model",
+                    source.document_id,
+                )
+                continue
+            supporting_sources.append(
+                {
+                    "document_id": source.document_id,
+                    "title": known["title"],
+                    "url": known["url"],
+                    "supporting_sentences": source.supporting_sentences,
+                }
+            )
+        if not supporting_sources:
+            continue
         cases.append(
             {
                 "question": qa.question,
@@ -173,28 +189,61 @@ def generate_answerable_questions(
     sources_by_id = {source["document_id"]: source for source in sources}
     texts = [json.dumps(source, ensure_ascii=False) for source in sources]
     chunks = _split_into_chunks(texts, MAX_CHARS_PER_CHUNK)
-    n_per_chunk = max(1, NUMBER_OF_QUESTIONS // len(chunks))
+
+    # Distribute questions so the per-chunk counts sum to exactly NUMBER_OF_QUESTIONS.
+    base, extra = divmod(NUMBER_OF_QUESTIONS, len(chunks))
+    questions_per_chunk = [base + (1 if i < extra else 0) for i in range(len(chunks))]
+    jobs = [
+        (i, chunk, n)
+        for i, (chunk, n) in enumerate(zip(chunks, questions_per_chunk, strict=True))
+        if n > 0
+    ]
+
     logger.info(
-        "Generating Q&A from %d chunk(s), ~%d questions each", len(chunks), n_per_chunk
+        "Generating %d Q&A from %d chunk(s) with %d parallel workers",
+        NUMBER_OF_QUESTIONS,
+        len(jobs),
+        min(MAX_WORKERS, len(jobs)),
     )
-    all_cases: list[dict] = []
-    for i, chunk in enumerate(chunks, 1):
-        logger.info("Processing chunk %d/%d (%d chars)...", i, len(chunks), len(chunk))
-        cases = _generate_from_chunk(
-            chunk,
-            sources_by_id=sources_by_id,
-            client=client,
-            config=config,
-            n_questions=n_per_chunk,
-        )
-        all_cases.extend(cases)
-        logger.info(
-            "Chunk %d: got %d questions (total so far: %d)",
-            i,
-            len(cases),
-            len(all_cases),
-        )
-    return all_cases
+
+    results: dict[int, list[dict]] = {}
+    failed: list[int] = []
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {
+            pool.submit(
+                _generate_from_chunk,
+                chunk,
+                sources_by_id=sources_by_id,
+                client=client,
+                config=config,
+                n_questions=n,
+            ): (i, len(chunk), n)
+            for i, chunk, n in jobs
+        }
+        for future in as_completed(futures):
+            i, chunk_len, n = futures[future]
+            try:
+                results[i] = future.result()
+            except Exception:
+                logger.exception("Chunk %d/%d failed", i + 1, len(chunks))
+                failed.append(i + 1)
+                continue
+            logger.info(
+                "Chunk %d/%d (%d chars): got %d/%d questions [%d/%d chunks done]",
+                i + 1,
+                len(chunks),
+                chunk_len,
+                len(results[i]),
+                n,
+                len(results) + len(failed),
+                len(jobs),
+            )
+
+    if failed:
+        logger.warning("Failed chunks: %s", sorted(failed))
+
+    # Keep output order stable (by chunk), regardless of completion order.
+    return [case for i in sorted(results) for case in results[i]]
 
 
 def main() -> None:
