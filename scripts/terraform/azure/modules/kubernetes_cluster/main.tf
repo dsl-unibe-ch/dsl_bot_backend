@@ -35,6 +35,10 @@ resource "azurerm_kubernetes_cluster" "this" {
     type            = "VirtualMachineScaleSets"
     vnet_subnet_id  = var.vnet_subnet_id
     only_critical_addons_enabled = true # restrict default/system node pool to only critical k8s addons / components (e.g., metric server, cluster autoscaler, etc.)
+
+    upgrade_settings {
+      max_surge = var.default_node_pool_upgrade_max_surge
+    }
   }
 
   tags = var.tags
@@ -55,9 +59,16 @@ resource "azurerm_kubernetes_cluster_node_pool" "extra_pools" {
 
   mode                  = each.value.mode
 
-  auto_scaling_enabled  = lookup(each.value, "auto_scaling_enabled", false)
-  min_count             = lookup(each.value, "auto_scaling_enabled", false) ? lookup(each.value, "min_count", 1) : null
-  max_count             = lookup(each.value, "auto_scaling_enabled", false) ? lookup(each.value, "max_count", 1) : null
+  node_labels           = each.value.node_labels
+  node_taints           = each.value.node_taints
+
+  auto_scaling_enabled  = each.value.auto_scaling_enabled
+  min_count             = each.value.auto_scaling_enabled ? each.value.min_count : null
+  max_count             = each.value.auto_scaling_enabled ? each.value.max_count : null
+
+  upgrade_settings {
+    max_surge = each.value.upgrade_max_surge
+  }
 }
 
 # Grant AKS kubelet identity permission to pull images from ACR

@@ -55,6 +55,7 @@ aks_node_count       = 1
 aks_node_vm_size     = "Standard_B4ls_v2"
 aks_node_os_disk_size_gb = 128
 aks_node_os_sku      = "Ubuntu"
+aks_node_upgrade_max_surge = "10%" # extra nodes AKS adds while upgrading the system pool
 aks_node_resource_group_name = "rg-db-dev-001-node"
 
 # ----- AKS user node pools -----
@@ -68,6 +69,7 @@ aks_additional_node_pools = {
     auto_scaling_enabled = true
     min_count            = 1
     max_count            = 2
+    upgrade_max_surge    = "10%"
   }
 }
 

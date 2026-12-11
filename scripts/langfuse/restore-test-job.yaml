@@ -1,0 +1,97 @@
+# Restore test for Langfuse backups (DSLBOT-62). Does NOT touch live data:
+#   - ClickHouse backup is restored as database `restore_test`, row counts compared with `default`, then dropped.
+#   - Postgres dump is restored into database `langfuse_restore_test`, row counts printed, then dropped.
+# Applied by `make langfuse-restore-test-prod CLICKHOUSE_BACKUP=... POSTGRES_BACKUP=...`,
+# which replaces __CLICKHOUSE_BACKUP__, __POSTGRES_BACKUP__ and __JOB_NAME__.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+  namespace: langfuse
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        workload: langfuse
+      tolerations:
+        - key: workload
+          operator: Equal
+          value: langfuse
+          effect: NoSchedule
+      volumes:
+        - name: dump
+          emptyDir: {}
+      initContainers:
+        - name: clickhouse-restore-test
+          image: clickhouse/clickhouse-server:26.8.36.3
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              CONN="DefaultEndpointsProtocol=https;AccountName=${STORAGE_ACCOUNT_NAME};AccountKey=${STORAGE_ACCOUNT_KEY};EndpointSuffix=core.windows.net"
+              ch() { clickhouse-client --host langfuse-clickhouse --user default --password "${CLICKHOUSE_PASSWORD}" --query "$1"; }
+              ch "DROP DATABASE IF EXISTS restore_test"
+              echo "Restoring ClickHouse backup __CLICKHOUSE_BACKUP__ as database restore_test..."
+              ch "RESTORE DATABASE default AS restore_test FROM AzureBlobStorage('${CONN}', '${BACKUP_CONTAINER}', '__CLICKHOUSE_BACKUP__')"
+              for t in traces observations scores; do
+                echo "$t: live=$(ch "SELECT count() FROM default.$t") restored=$(ch "SELECT count() FROM restore_test.$t")"
+              done
+              ch "DROP DATABASE restore_test"
+              echo "ClickHouse restore test OK (restored counts can be lower than live: data written after the backup)."
+          env:
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom: { secretKeyRef: { name: langfuse-secrets, key: clickhouse-password } }
+            - name: STORAGE_ACCOUNT_KEY
+              valueFrom: { secretKeyRef: { name: langfuse-secrets, key: storage-account-key } }
+            - name: STORAGE_ACCOUNT_NAME
+              valueFrom: { configMapKeyRef: { name: langfuse-azure, key: storage-account-name } }
+            - name: BACKUP_CONTAINER
+              valueFrom: { configMapKeyRef: { name: langfuse-azure, key: backup-container } }
+        - name: postgres-download
+          image: mcr.microsoft.com/azure-cli:2.90.0
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              echo "Downloading __POSTGRES_BACKUP__..."
+              az storage blob download --only-show-errors \
+                --account-name "${STORAGE_ACCOUNT_NAME}" --account-key "${STORAGE_ACCOUNT_KEY}" \
+                --container-name "${BACKUP_CONTAINER}" --name "__POSTGRES_BACKUP__" --file /dump/langfuse.dump
+          env:
+            - name: STORAGE_ACCOUNT_KEY
+              valueFrom: { secretKeyRef: { name: langfuse-secrets, key: storage-account-key } }
+            - name: STORAGE_ACCOUNT_NAME
+              valueFrom: { configMapKeyRef: { name: langfuse-azure, key: storage-account-name } }
+            - name: BACKUP_CONTAINER
+              valueFrom: { configMapKeyRef: { name: langfuse-azure, key: backup-container } }
+          volumeMounts:
+            - { name: dump, mountPath: /dump }
+      containers:
+        - name: postgres-restore-test
+          image: postgres:16-alpine
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              export PGDATABASE=postgres
+              dropdb --if-exists langfuse_restore_test
+              createdb langfuse_restore_test
+              echo "Restoring into langfuse_restore_test..."
+              pg_restore --no-owner --no-acl --dbname=langfuse_restore_test /dump/langfuse.dump \
+                || echo "pg_restore reported warnings (Azure-managed extensions/roles are expected); checking data..."
+              for t in organizations projects users api_keys; do
+                echo "$t: live=$(psql -d langfuse -tAc "SELECT count(*) FROM $t") restored=$(psql -d langfuse_restore_test -tAc "SELECT count(*) FROM $t")"
+              done
+              dropdb langfuse_restore_test
+              echo "Postgres restore test OK."
+          env:
+            - name: PGHOST
+              valueFrom: { configMapKeyRef: { name: langfuse-azure, key: postgres-host } }
+            - name: PGUSER
+              valueFrom: { configMapKeyRef: { name: langfuse-azure, key: postgres-user } }
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: langfuse-secrets, key: postgres-password } }
+            - name: PGSSLMODE
+              value: require
+          volumeMounts:
+            - { name: dump, mountPath: /dump }

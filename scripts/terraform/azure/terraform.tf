@@ -10,6 +10,10 @@ terraform {
       source  = "azure/azapi"
       version = "= 2.12.0"
     }
+    random = {
+      source  = "hashicorp/random"
+      version = "= 3.9.1"
+    }
 
   }
 }

@@ -13,6 +13,7 @@ variable "default_node_pool_node_count" { type = number }
 variable "default_node_pool_vm_size" { type = string }
 variable "default_node_pool_os_disk_size_gb" { type = number }
 variable "default_node_pool_os_sku" { type = string }
+variable "default_node_pool_upgrade_max_surge" { type = string }
 
 # Optional: bring your own subnet to satisfy policies
 variable "vnet_subnet_id" {
@@ -39,9 +40,12 @@ variable "additional_node_pools" {
     os_sku             = string
     mode               = string
     vnet_subnet_id     = string # required to comply with UniBe policy
-    auto_scaling_enabled = optional(bool)
-    min_count           = optional(number)
+    auto_scaling_enabled = bool
+    min_count           = optional(number) # required when auto_scaling_enabled = true (validated in the root variable)
     max_count           = optional(number)
+    upgrade_max_surge   = string
+    node_labels         = optional(map(string))  # e.g. { workload = "langfuse" }
+    node_taints         = optional(list(string)) # e.g. ["workload=langfuse:NoSchedule"]
   }))
 }
 

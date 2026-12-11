@@ -1,0 +1,140 @@
+# Single-node ClickHouse for self-hosted Langfuse (DSLBOT-62).
+# We run it ourselves instead of the chart's ClickHouse operator (alpha, needs cert-manager + Keeper).
+# Langfuse connects with CLICKHOUSE_CLUSTER_ENABLED=false (set in values-prod.yaml).
+# Password comes from the `langfuse-secrets` Secret (make langfuse-secrets-prod).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: langfuse-clickhouse-config
+  namespace: langfuse
+data:
+  # Keep ClickHouse's own system logs small; they otherwise grow without limit on a single disk.
+  system-logs.xml: |
+    <clickhouse>
+      <query_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </query_log>
+      <part_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </part_log>
+      <trace_log remove="1"/>
+      <metric_log remove="1"/>
+      <asynchronous_metric_log remove="1"/>
+      <query_thread_log remove="1"/>
+      <query_views_log remove="1"/>
+      <processors_profile_log remove="1"/>
+      <text_log remove="1"/>
+    </clickhouse>
+  timezone.xml: |
+    <clickhouse>
+      <timezone>UTC</timezone>
+    </clickhouse>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse-clickhouse
+  namespace: langfuse
+  labels:
+    app.kubernetes.io/name: langfuse-clickhouse
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: langfuse-clickhouse
+  ports:
+    - name: http
+      port: 8123
+      targetPort: 8123
+    - name: native
+      port: 9000
+      targetPort: 9000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: langfuse-clickhouse
+  namespace: langfuse
+  labels:
+    app.kubernetes.io/name: langfuse-clickhouse
+spec:
+  serviceName: langfuse-clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: langfuse-clickhouse
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: langfuse-clickhouse
+    spec:
+      nodeSelector:
+        workload: langfuse
+      tolerations:
+        - key: workload
+          operator: Equal
+          value: langfuse
+          effect: NoSchedule
+      securityContext:
+        fsGroup: 101 # clickhouse user in the official image
+      containers:
+        - name: clickhouse
+          # Langfuse v4 needs ClickHouse >= 25.12. Pinned to the version the Langfuse chart 2.4.0 ships.
+          image: clickhouse/clickhouse-server:26.8.36.3
+          env:
+            - name: CLICKHOUSE_USER
+              value: default
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: langfuse-secrets
+                  key: clickhouse-password
+            - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+              value: "1"
+            - name: TZ
+              value: UTC
+          ports:
+            - name: http
+              containerPort: 8123
+            - name: native
+              containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "1"
+              memory: 4Gi
+            limits:
+              memory: 6Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/clickhouse
+            - name: config
+              mountPath: /etc/clickhouse-server/config.d/system-logs.xml
+              subPath: system-logs.xml
+            - name: config
+              mountPath: /etc/clickhouse-server/config.d/timezone.xml
+              subPath: timezone.xml
+      volumes:
+        - name: config
+          configMap:
+            name: langfuse-clickhouse-config
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # AKS default storage class (StandardSSD, supports volume expansion).
+        resources:
+          requests:
+            storage: 50Gi
