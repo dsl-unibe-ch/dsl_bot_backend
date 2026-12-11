@@ -154,6 +154,7 @@ module "kubernetes_cluster" {
   default_node_pool_vm_size       = var.aks_node_vm_size
   default_node_pool_os_disk_size_gb = var.aks_node_os_disk_size_gb
   default_node_pool_os_sku        = var.aks_node_os_sku
+  default_node_pool_upgrade_max_surge = var.aks_node_upgrade_max_surge
   vnet_subnet_id                  = module.network_aks[0].AKS_SUBNET_ID
   
   node_resource_group_name  = var.aks_node_resource_group_name
@@ -237,4 +238,27 @@ module "api_management" {
   frontend_url          = var.apim_frontend_url
   
   tags = local.default_tags
+}
+
+# --- Langfuse (self-hosted, prod only; DSLBOT-62) ---
+module "langfuse" {
+  count                   = var.langfuse == null ? 0 : 1
+  source                  = "./modules/langfuse"
+  resource_group_name     = azurerm_resource_group.rg.name
+  resource_group_location = azurerm_resource_group.rg.location
+  vnet_id                 = module.network_aks[0].VNET_ID # fails in global (no VNet): Langfuse is prod only
+  tags                    = local.default_tags
+
+  postgres_server_name           = var.langfuse.postgres_server_name
+  postgres_sku_name              = var.langfuse.postgres_sku_name
+  postgres_storage_mb            = var.langfuse.postgres_storage_mb
+  postgres_version               = var.langfuse.postgres_version
+  postgres_subnet_name           = var.langfuse.postgres_subnet_name
+  postgres_subnet_address_prefix = var.langfuse.postgres_subnet_address_prefix
+  postgres_nsg_name              = var.langfuse.postgres_nsg_name
+  postgres_auto_grow_enabled     = var.langfuse.postgres_auto_grow_enabled
+
+  storage_account_name                  = var.langfuse.storage_account_name
+  storage_public_network_access_enabled = var.langfuse.storage_public_network_access_enabled
+  backup_retention_days = var.langfuse.backup_retention_days
 }

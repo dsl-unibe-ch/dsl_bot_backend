@@ -1,0 +1,106 @@
+# Values for the official Langfuse Helm chart (langfuse/langfuse-k8s, chart 2.4.0, Langfuse v4).
+# DSLBOT-62. Installed by `make langfuse-install-prod`, which also passes the environment-specific
+# values (--set): Postgres host, storage account name, Entra ID client and tenant IDs.
+#
+# Secrets come from the `langfuse-secrets` Secret (make langfuse-secrets-prod), never from this file.
+# Not exposed outside the cluster: open the UI with `make langfuse-port-forward-prod`.
+
+langfuse:
+  salt:
+    secretKeyRef: { name: langfuse-secrets, key: salt }
+  encryptionKey:
+    secretKeyRef: { name: langfuse-secrets, key: encryption-key }
+  nextauth:
+    # Port-forward address. Change this if Langfuse ever gets an ingress hostname.
+    url: http://localhost:3000
+    secret:
+      secretKeyRef: { name: langfuse-secrets, key: nextauth-secret }
+
+  features:
+    telemetryEnabled: false # no usage data leaves Azure
+    signUpDisabled: false   # Entra ID users need a first login; who may log in is controlled in Entra (assignment required)
+
+  # Entra ID only; no email/password accounts.
+  auth:
+    disableUsernamePassword: true
+    providers:
+      azureAd:
+        clientId: ""   # --set by make langfuse-install-prod
+        tenantId: ""   # --set by make langfuse-install-prod
+        clientSecret:
+          secretKeyRef: { name: langfuse-secrets, key: azure-ad-client-secret }
+
+  # Everything Langfuse runs on the dedicated node pool.
+  nodeSelector:
+    workload: langfuse
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: langfuse
+      effect: NoSchedule
+
+  web:
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { memory: 2Gi }
+  worker:
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { memory: 2Gi }
+
+# Azure Postgres Flexible Server (private, Terraform module `langfuse`).
+postgresql:
+  deploy: false
+  host: ""   # --set by make langfuse-install-prod
+  port: 5432
+  args: "sslmode=require"
+  auth:
+    username: langfuseadmin
+    database: langfuse
+    existingSecret: langfuse-secrets
+    secretKeys:
+      userPasswordKey: postgres-password
+
+# Our own single-node ClickHouse (scripts/langfuse/clickhouse.yaml), not the chart's operator.
+clickhouse:
+  deploy: false
+  host: langfuse-clickhouse.langfuse.svc.cluster.local
+  httpPort: 8123
+  nativePort: 9000
+  database: default
+  auth:
+    username: default
+    existingSecret: langfuse-secrets
+    existingSecretKey: clickhouse-password
+  cluster:
+    enabled: false # single node: CLICKHOUSE_CLUSTER_ENABLED=false
+
+# Dedicated Valkey (Redis) from the chart; never evicts data (Langfuse queues live here).
+redis:
+  deploy: true
+  valkeyConfig: |
+    maxmemory-policy noeviction
+  nodeSelector:
+    workload: langfuse
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: langfuse
+      effect: NoSchedule
+
+# Azure Blob for events, batch exports and media (Terraform module `langfuse`).
+s3:
+  deploy: false
+  storageProvider: azure
+  bucket: langfuse
+  endpoint: ""   # --set by make langfuse-install-prod (https://<account>.blob.core.windows.net)
+  accessKeyId:
+    value: ""    # --set by make langfuse-install-prod (storage account name)
+  secretAccessKey:
+    secretKeyRef: { name: langfuse-secrets, key: storage-account-key }
+  eventUpload:
+    prefix: "events/"
+  batchExport:
+    prefix: "exports/"
+  mediaUpload:
+    prefix: "media/"

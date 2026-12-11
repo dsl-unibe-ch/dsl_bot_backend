@@ -226,6 +226,18 @@ variable "aks_node_os_sku" {
   default = "Ubuntu"
 }
 
+# System pool upgrade surge, e.g. "10%" (what Azure set on the existing pools).
+# null only in global (no cluster); dev and prod must set it.
+variable "aks_node_upgrade_max_surge" {
+  type    = string
+  default = null
+
+  validation {
+    condition     = var.environment == "global" || var.aks_node_upgrade_max_surge != null
+    error_message = "Set aks_node_upgrade_max_surge (e.g. \"10%\") in dev.tfvars / prod.tfvars."
+  }
+}
+
 variable "aks_node_resource_group_name" {
   description = "Custom name for the AKS managed resource group (node resource group)."
   type        = string
@@ -267,11 +279,48 @@ variable "aks_additional_node_pools" {
     os_disk_size_gb     = number
     os_sku              = string
     mode                = string
-    auto_scaling_enabled = optional(bool)
-    min_count            = optional(number)
-    max_count            = optional(number)
+    auto_scaling_enabled = bool             # required: set false explicitly for a fixed-size pool
+    min_count            = optional(number) # required when auto_scaling_enabled = true
+    max_count            = optional(number) # required when auto_scaling_enabled = true
+    upgrade_max_surge    = string           # e.g. "10%": extra nodes AKS adds while upgrading this pool
+    node_labels          = optional(map(string))
+    node_taints          = optional(list(string))
   }))
   default = {}
+
+  validation {
+    condition = alltrue([
+      for pool in values(var.aks_additional_node_pools) :
+      pool.auto_scaling_enabled ? (pool.min_count != null && pool.max_count != null) : true
+    ])
+    error_message = "Every node pool with auto_scaling_enabled = true must set min_count and max_count."
+  }
+}
+
+# ----- Langfuse (self-hosted, prod only) -----
+# null (the default) = Langfuse is not deployed in this workspace (dev, global).
+# When set (prod), every field is required and must not be null: no fallback values.
+variable "langfuse" {
+  description = "Azure resources for self-hosted Langfuse (DSLBOT-62). See prod.tfvars.example."
+  type = object({
+    postgres_server_name           = string # globally unique
+    postgres_sku_name              = string # e.g. B_Standard_B1ms
+    postgres_storage_mb            = number # e.g. 32768
+    postgres_version               = string # e.g. "16"; must match the pg_dump image in scripts/langfuse/
+    postgres_subnet_name           = string
+    postgres_subnet_address_prefix = string # inside aks_vnet_address_space, not overlapping the AKS subnet
+    postgres_nsg_name              = string
+    postgres_auto_grow_enabled     = bool   # true: Azure grows the disk instead of Postgres going read-only when full
+    storage_account_name           = string # globally unique, 3-24 lowercase letters/digits
+    storage_public_network_access_enabled = bool # true: Langfuse and backups reach Blob over the public endpoint (account key)
+    backup_retention_days          = number # backup blobs older than this are deleted
+  })
+  default = null
+
+  validation {
+    condition     = var.langfuse == null ? true : alltrue([for v in values(var.langfuse) : v != null])
+    error_message = "All fields of var.langfuse must be set (no null values)."
+  }
 }
 
 # ----- API Management (APIM) -----

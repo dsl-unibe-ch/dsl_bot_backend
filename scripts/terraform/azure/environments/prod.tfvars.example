@@ -55,6 +55,7 @@ aks_node_count       = 1
 aks_node_vm_size     = "Standard_B4ls_v2"
 aks_node_os_disk_size_gb = 128
 aks_node_os_sku      = "Ubuntu"
+aks_node_upgrade_max_surge = "10%" # extra nodes AKS adds while upgrading the system pool
 aks_node_resource_group_name = "rg-db-prod-001-node"
 
 # ----- AKS user node pools -----
@@ -68,6 +69,19 @@ aks_additional_node_pools = {
     auto_scaling_enabled = true
     min_count            = 1
     max_count            = 2
+    upgrade_max_surge    = "10%"
+  }
+  # Dedicated pool for self-hosted Langfuse (DSLBOT-62). The taint keeps other workloads off it.
+  langfuse = {
+    vm_size         = "Standard_D4s_v5" # 4 vCPU / 16 GB
+    node_count      = 1
+    os_disk_size_gb = 128
+    os_sku          = "Ubuntu"
+    mode            = "User"
+    auto_scaling_enabled = false # fixed size: one node
+    upgrade_max_surge    = "10%"
+    node_labels     = { workload = "langfuse" }
+    node_taints     = ["workload=langfuse:NoSchedule"]
   }
 }
 
@@ -80,6 +94,25 @@ aks_subnet_address_prefix     = "10.41.1.0/24"
 aks_network_security_group_name = "nsg-aks-db-prod-001"
 
 # aks_api_destination_port = "*" # optional parameter to open port(s)
+
+
+# ----- Langfuse (self-hosted, DSLBOT-62) -----
+# Every field is required. Leave the whole block out (dev, global) to not deploy Langfuse.
+langfuse = {
+  postgres_server_name           = "psql-langfuse-db-prod-001" # globally unique
+  postgres_sku_name              = "B_Standard_B1ms"
+  postgres_storage_mb            = 32768
+  postgres_version               = "16" # must match the pg_dump image in scripts/langfuse/
+  postgres_subnet_name           = "snet-psql-db-prod-001"
+  postgres_subnet_address_prefix = "10.41.2.0/24" # inside aks_vnet_address_space, must not overlap the AKS subnet
+  postgres_nsg_name              = "nsg-psql-db-prod-001"
+  postgres_auto_grow_enabled     = true # grow the disk instead of Postgres going read-only when 32 GB is full
+  storage_account_name           = "salangfusedbprod001" # globally unique, lowercase letters/digits only
+  storage_public_network_access_enabled = true # Langfuse and backups reach Blob over the public endpoint (account key)
+  backup_retention_days          = 30
+}
+
+
 
 # ----- API Management (APIM) -----
 # apim name must be globally unique in Azure

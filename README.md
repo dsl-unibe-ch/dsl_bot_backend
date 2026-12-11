@@ -425,6 +425,115 @@ The targets only work on dev. With `ENV=prod`, or a cluster or resource group na
 - Never use these targets for prod.
 </details>
 
+## Langfuse (self-hosted)
+<details>
+
+Langfuse v4 runs on the **prod** AKS cluster (dev is stopped outside working hours), so traces and evaluations stay in Azure. One instance holds two projects: `dev` and `prod`.
+
+### What runs where
+
+| Part | Where | Defined in |
+|---|---|---|
+| Langfuse web + worker, Valkey (Redis, `noeviction`) | namespace `langfuse`, node pool `langfuse` (D4s_v5) | official chart 2.4.0, [`scripts/langfuse/values-prod.yaml`](scripts/langfuse/values-prod.yaml) |
+| ClickHouse, single node, 50 GiB disk | same node pool | [`scripts/langfuse/clickhouse.yaml`](scripts/langfuse/clickhouse.yaml) (our own; not the chart's alpha operator) |
+| Postgres Flexible Server B1ms, 32 GB | private subnet in the prod VNet, no public endpoint | Terraform module `langfuse` |
+| Blob storage: events, media, exports and backups | storage account `langfuse.storage_account_name` in `prod.tfvars` | Terraform module `langfuse` |
+| Nightly backups (ClickHouse 01:00 UTC, Postgres 01:30 UTC) | CronJobs in `langfuse` | [`scripts/langfuse/backup-cronjobs.yaml`](scripts/langfuse/backup-cronjobs.yaml) |
+
+- **Not exposed:** there is no ingress or public IP. Langfuse opens through `kubectl port-forward` at `http://localhost:3000`.
+- **Login:** with your UniBE Microsoft account (Entra ID, the same login as the Azure portal); Langfuse has no passwords of its own. To get in, a person needs all three: prod cluster access (to run the port-forward), assignment to the Entra app (setup step 1), and an invitation to the Langfuse organisation with a role (organisation settings → members). The first person to log in creates the organisation and becomes its owner.
+- **Secrets:** Kubernetes secrets created by `make langfuse-secrets-prod`, never in git. Moving them to Key Vault is DSLBOT-22.
+- **Retention:** all trace data is kept; nothing is deleted automatically (per-project retention is an Enterprise feature in self-hosted Langfuse). Backups older than `langfuse.backup_retention_days` (30) are deleted by a storage lifecycle rule.
+- **Telemetry** to Langfuse is switched off.
+
+### First-time setup
+
+Prerequisites: PIM group activated, `make az-login`, `make terraform-workspace-prod`, `make kubeconfig-prod`, `helm`, `kubectl`.
+
+1. **Register an Entra ID app** (Azure portal → App registrations → New registration):
+   - Name: `UniBE - DSL - Baas - langfuse-prod`. Supported account types: this organisational directory only.
+   - Redirect URI, platform **Web**: `http://localhost:3000/api/auth/callback/azure-ad`
+   - Certificates & secrets → New client secret. Copy the secret's **Value** (not its ID).
+   - Enterprise applications → `UniBE - DSL - Baas - langfuse-prod` → Properties → **Assignment required = Yes**, then Users and groups → add the people who may use Langfuse. Anyone not assigned is refused at login.
+   - Note the **Application (client) ID**.
+2. **Add the Langfuse settings to `scripts/terraform/azure/environments/prod.tfvars`.** Copy the `langfuse` node pool and the `Langfuse` block from [`prod.tfvars.example`](scripts/terraform/azure/environments/prod.tfvars.example). Storage account and Postgres server names must be globally unique. 
+3. **Create the Azure resources:**
+   ```bash
+   make terraform-init          # once: installs the pinned hashicorp/random provider
+   make terraform-plan-prod     # review: only additions (node pool, subnet, NSG, DNS zone, Postgres, storage); nothing destroyed or replaced
+   make terraform-apply-prod
+   make terraform-output-prod        # usual post-apply step; the Langfuse targets read Terraform directly and don't need it
+   make write-output-to-env-prod     # usual post-apply step; resets non-AZURE values in .env.prod, so do step 7 afterwards
+   ```
+4. **Create the Kubernetes secrets** (first time with the Entra client secret):
+   ```bash
+   LANGFUSE_AZURE_AD_CLIENT_SECRET='<client secret value>' make langfuse-secrets-prod
+   ```
+   Re-running is safe. Generated values (salt, encryption key, NextAuth secret, ClickHouse password) are kept, because changing salt or encryption key breaks existing API keys and encrypted data.
+5. **Deploy ClickHouse, Langfuse and the backups:**
+   ```bash
+   make langfuse-clickhouse-prod
+   make langfuse-install-prod LANGFUSE_AZURE_AD_CLIENT_ID=<application (client) id> 
+   make langfuse-backups-prod
+   make langfuse-status-prod    # all pods Running, PVCs Bound
+   ```
+6. **Log in and create the projects:** `make langfuse-port-forward-prod`, open `http://localhost:3000`, sign in with Entra ID. The first user creates the organisation, then the projects `dev` and `prod`. Create API keys in each project's settings.
+7. **Point the bot at it.** `make write-output-to-env-{ENV}` resets the Langfuse keys to the placeholders in `.env.{ENV}.example` (the hosts below are already the defaults there), so re-enter the keys after every run.
+   - **Prod AKS backend:** in `.env.prod` set `LANGFUSE_HOST=http://langfuse-web.langfuse.svc.cluster.local:3000` and the `prod` project's keys (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_API_KEY`), then `make helm-upgrade-prod`. The address only works inside the prod cluster.
+   - **Dev (local machine):** pytest and the assessment scripts run on your machine and reach Langfuse through the port-forward:
+     1. `make kubeconfig-prod` (once; needs prod cluster access).
+     2. `make langfuse-port-forward-prod` and leave it running in its own terminal.
+     3. In `.env.dev` set `LANGFUSE_HOST=http://localhost:3000` and the `dev` project's keys.
+     4. Run `make unit-tests CUSTOMER_NAME=<customer>` (starts the dev containers itself), or `make compose-up-dev` and then an assessment-data target.
+   - **Running a script with `ENV=prod` from your machine:** leave `.env.prod` as it is (the prod backend needs the in-cluster address). Start the prod containers with `make compose-up-prod`, then put the local address in front of that one command only: `LANGFUSE_HOST=http://localhost:3000 make generate-chatbot-regression-cases ENV=prod CUSTOMER_NAME=<customer>`. It reaches the same `prod` project through the port-forward; environment variables take precedence over `.env.prod`.
+   - **Dev AKS cluster:** cannot reach Langfuse (different cluster, not exposed). Test dev with the local steps above.
+8. **Check:** with the port-forward running, `make unit-tests CUSTOMER_NAME=<customer>` prints a `Langfuse experiment:` link, and the run appears in the `dev` project.
+
+### Daily use
+
+```bash
+make langfuse-port-forward-prod   # UI at http://localhost:3000, Ctrl+C to stop
+make langfuse-status-prod
+```
+
+### Backups and restore
+
+```bash
+make langfuse-backup-now-prod       # run both backups now
+make langfuse-list-backups-prod     # clickhouse/<timestamp>/.backup and postgres/<timestamp>.dump
+```
+
+**Restore test (safe, live data untouched).** This restores into separate test databases, prints live and restored row counts, then drops the test databases. Run it after setup and after upgrades:
+
+```bash
+make langfuse-restore-test-prod CLICKHOUSE_BACKUP=clickhouse/2026-12-11T0100 POSTGRES_BACKUP=postgres/2026-12-11T0130.dump
+```
+
+Use the paths from `langfuse-list-backups-prod`, without the trailing `/.backup` for ClickHouse.
+
+**Real restore (replaces live data; only after an incident):**
+
+1. Stop writes: `kubectl scale deployment langfuse-web langfuse-worker -n langfuse --replicas=0` (with `KUBECONFIG=scripts/terraform/azure/outputs/prod.kubeconfig`).
+2. ClickHouse: `kubectl exec -it langfuse-clickhouse-0 -n langfuse -- clickhouse-client --password "$CH_PASSWORD"`, then `DROP DATABASE default SYNC;` and `RESTORE DATABASE default FROM AzureBlobStorage('<connection string>', 'langfuse-backups', 'clickhouse/<timestamp>');`. The connection string uses the storage account name and key (`terraform output -raw langfuse_storage_account_key`).
+3. Postgres: run a pod with `postgres:16-alpine` in the `langfuse` namespace and `pg_restore --clean --if-exists --no-owner --no-acl -d langfuse <dump>`. Alternatively use the server's built-in point-in-time restore (7 days) in the Azure portal, which creates a new server; then update `postgresql.host` and re-run `make langfuse-install-prod`.
+4. Start again: `make langfuse-install-prod LANGFUSE_AZURE_AD_CLIENT_ID=...`, which restores the replica counts.
+
+### Upgrades
+
+1. Take a backup: `make langfuse-backup-now-prod`.
+2. Read the [chart](https://github.com/langfuse/langfuse-k8s/releases) and [Langfuse](https://github.com/langfuse/langfuse/releases) release notes for breaking changes and the minimum ClickHouse version.
+3. Change `LANGFUSE_CHART_VERSION` in the `Makefile` (pinned, never `latest`), then `make langfuse-install-prod LANGFUSE_AZURE_AD_CLIENT_ID=...`. Database migrations run on start.
+4. ClickHouse upgrade: change the image tag in `clickhouse.yaml`, `backup-cronjobs.yaml` and `restore-test-job.yaml` together, then `make langfuse-clickhouse-prod` and `make langfuse-backups-prod`.
+5. Run the restore test.
+
+### Limits
+
+- Single node for ClickHouse, Valkey and Langfuse: a node or disk failure means downtime until it is replaced; backups are at most one day old.
+- If the Entra client secret expires, login fails: create a new secret, then `LANGFUSE_AZURE_AD_CLIENT_SECRET=... make langfuse-secrets-prod` and restart: `kubectl rollout restart deployment -n langfuse`.
+- `langfuse-*` targets select the `prod` Terraform workspace.
+
+</details>
+
 ## Terraform
 <details>
 <summary>Description</summary>
@@ -1112,7 +1221,7 @@ helm template dsl-bot-backend-{ENV} ./scripts/helm \
 </details>
 
 ## Testing
-
+<details>
 Pick the level that matches what you changed. Each level adds more real infrastructure.
 
 | # | What | Frontend | Backend | Needs Azure | Command |
@@ -1176,6 +1285,8 @@ pnpm check
 ### 2. Answer quality (Langfuse experiments)
 
 Builds and starts the local containers, then runs the `langfuse`-marked tests. Results appear in Langfuse under **Experiments**.
+
+Needs `make langfuse-port-forward-prod` running in another terminal, and `.env.dev` with `LANGFUSE_HOST=http://localhost:3000` and the `dev` project's keys (see [Langfuse → First-time setup, step 7](#first-time-setup)). `make unit-tests` starts the dev containers itself.
 ```bash
 make unit-tests CUSTOMER_NAME=bnf
 ```
@@ -1265,6 +1376,8 @@ KUBECONFIG=scripts/terraform/azure/outputs/dev.kubeconfig kubectl get events -n 
 - The E2E targets test the frontend **from GitHub** (`FE_BRANCH`), not your local `dsl_bot_frontend` checkout. Unpushed frontend changes are not tested.
 - A local frontend cannot test the prod backend (prod APIM CORS allows only `https://baas.dsl.unibe.ch`).
 - `default` has no search index; use `bnf` for anything that asks a question.
+
+</details>
 
 ## Run the demo
 <details>
