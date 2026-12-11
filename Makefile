@@ -104,15 +104,13 @@ compose-up-dev:
 	@echo $@
 	@ENV=dev; \
 	. ./.env.$${ENV}; \
-	LANGFUSE_HOST_DOCKER=$$(printf '%s' "$${LANGFUSE_HOST:-}" | sed -e 's#//localhost#//host.docker.internal#' -e 's#//127\.0\.0\.1#//host.docker.internal#'); \
-	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} LANGFUSE_HOST_DOCKER="$$LANGFUSE_HOST_DOCKER" docker compose --project-name dsl-bot-backend-$${ENV} up -d
+	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} docker compose --project-name dsl-bot-backend-$${ENV} up -d
 
 compose-up-prod:
 	@echo $@
 	@ENV=prod; \
 	. ./.env.$${ENV}; \
-	LANGFUSE_HOST_DOCKER=$$(printf '%s' "$${LANGFUSE_HOST:-}" | sed -e 's#//localhost#//host.docker.internal#' -e 's#//127\.0\.0\.1#//host.docker.internal#'); \
-	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} LANGFUSE_HOST_DOCKER="$$LANGFUSE_HOST_DOCKER" docker compose --project-name dsl-bot-backend-$${ENV} up -d
+	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} docker compose --project-name dsl-bot-backend-$${ENV} up -d
 
 compose-down-dev:
 	@echo $@

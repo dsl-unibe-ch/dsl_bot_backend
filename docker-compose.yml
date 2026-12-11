@@ -34,9 +34,6 @@ services:
     environment:
       - ENV=${ENV}
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092 # this value overrides the one in .env.${ENV}. It is needed because when you use the backend API via Docker, the hostname is "kafka" (for container-to-container communication). However, if you use the backend API via localhost (e.g., with the demo), the hostname must be "localhost" (as set in .env.dev).
-      # Inside the container, localhost is the container itself. `make compose-up-*` rewrites a localhost
-      # LANGFUSE_HOST (the Langfuse port-forward) to host.docker.internal; any other value is passed unchanged.
-      - LANGFUSE_HOST=${LANGFUSE_HOST_DOCKER:-${LANGFUSE_HOST:-}}
     depends_on:
       kafka:
         condition: service_healthy # Docker waits to start dsl-bot-backend-api until the kafka service is marked as "healthy" (as determined by the kafka service's healthcheck).

@@ -428,7 +428,7 @@ The targets only work on dev. With `ENV=prod`, or a cluster or resource group na
 ## Langfuse (self-hosted)
 <details>
 
-Langfuse v4 runs on the **prod** AKS cluster (dev is stopped outside working hours), so traces and evaluations stay in Azure. One instance holds three projects: `dev`, `prod` and `eval`.
+Langfuse v4 runs on the **prod** AKS cluster (dev is stopped outside working hours), so traces and evaluations stay in Azure. One instance holds two projects: `dev` and `prod`.
 
 ### What runs where
 
@@ -473,16 +473,21 @@ Prerequisites: PIM group activated, `make az-login`, `make terraform-workspace-p
 5. **Deploy ClickHouse, Langfuse and the backups:**
    ```bash
    make langfuse-clickhouse-prod
-   make langfuse-install-prod LANGFUSE_AZURE_AD_CLIENT_ID=<application (client) id>
+   make langfuse-install-prod LANGFUSE_AZURE_AD_CLIENT_ID=<application (client) id> 
    make langfuse-backups-prod
    make langfuse-status-prod    # all pods Running, PVCs Bound
    ```
-6. **Log in and create the projects:** `make langfuse-port-forward-prod`, open `http://localhost:3000`, sign in with Entra ID. The first user creates the organisation, then the projects `dev`, `prod` and `eval`. Create API keys in each project's settings.
+6. **Log in and create the projects:** `make langfuse-port-forward-prod`, open `http://localhost:3000`, sign in with Entra ID. The first user creates the organisation, then the projects `dev` and `prod`. Create API keys in each project's settings.
 7. **Point the bot at it.** `make write-output-to-env-{ENV}` resets the Langfuse keys to the placeholders in `.env.{ENV}.example` (the hosts below are already the defaults there), so re-enter the keys after every run.
-   - **AKS backend (prod):** in `.env.prod` set `LANGFUSE_HOST=http://langfuse-web.langfuse.svc.cluster.local:3000` and the `prod` project's keys (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_API_KEY`), then `make helm-upgrade-prod`. The address only works inside the cluster.
-   - **Local machine:** while `make langfuse-port-forward-prod` runs, use `LANGFUSE_HOST=http://localhost:3000` with the `dev` or `eval` project's keys in `.env.dev`. This works for pytest and scripts, and for the backend in Docker: `make compose-up-dev` (also used by `run-demo`, `unit-tests`, `e2e-local2local`) passes `http://host.docker.internal:3000` to the container, because `localhost` inside a container is the container itself.
-   - **Dev AKS cluster:** cannot reach Langfuse (different cluster, not exposed); leave its `LANGFUSE_*` values empty. To trace dev, run locally; `e2e-local2local ENV=dev` records traces, `e2e-local2remote`/`e2e-remote2remote` against dev pass but record none.
-8. **Check:** send one trace from your machine and one from the prod backend, and confirm both appear in Langfuse.
+   - **Prod AKS backend:** in `.env.prod` set `LANGFUSE_HOST=http://langfuse-web.langfuse.svc.cluster.local:3000` and the `prod` project's keys (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_API_KEY`), then `make helm-upgrade-prod`. The address only works inside the prod cluster.
+   - **Dev (local machine):** pytest and the assessment scripts run on your machine and reach Langfuse through the port-forward:
+     1. `make kubeconfig-prod` (once; needs prod cluster access).
+     2. `make langfuse-port-forward-prod` and leave it running in its own terminal.
+     3. In `.env.dev` set `LANGFUSE_HOST=http://localhost:3000` and the `dev` project's keys.
+     4. Run `make unit-tests CUSTOMER_NAME=<customer>` (starts the dev containers itself), or `make compose-up-dev` and then an assessment-data target.
+   - **Running a script with `ENV=prod` from your machine:** leave `.env.prod` as it is (the prod backend needs the in-cluster address). Start the prod containers with `make compose-up-prod`, then put the local address in front of that one command only: `LANGFUSE_HOST=http://localhost:3000 make generate-chatbot-regression-cases ENV=prod CUSTOMER_NAME=<customer>`. It reaches the same `prod` project through the port-forward; environment variables take precedence over `.env.prod`.
+   - **Dev AKS cluster:** cannot reach Langfuse (different cluster, not exposed). Test dev with the local steps above.
+8. **Check:** with the port-forward running, `make unit-tests CUSTOMER_NAME=<customer>` prints a `Langfuse experiment:` link, and the run appears in the `dev` project.
 
 ### Daily use
 
@@ -526,6 +531,7 @@ Use the paths from `langfuse-list-backups-prod`, without the trailing `/.backup`
 - Single node for ClickHouse, Valkey and Langfuse: a node or disk failure means downtime until it is replaced; backups are at most one day old.
 - If the Entra client secret expires, login fails: create a new secret, then `LANGFUSE_AZURE_AD_CLIENT_SECRET=... make langfuse-secrets-prod` and restart: `kubectl rollout restart deployment -n langfuse`.
 - `langfuse-*` targets select the `prod` Terraform workspace.
+
 </details>
 
 ## Terraform
@@ -1215,7 +1221,7 @@ helm template dsl-bot-backend-{ENV} ./scripts/helm \
 </details>
 
 ## Testing
-
+<details>
 Pick the level that matches what you changed. Each level adds more real infrastructure.
 
 | # | What | Frontend | Backend | Needs Azure | Command |
@@ -1279,6 +1285,8 @@ pnpm check
 ### 2. Answer quality (Langfuse experiments)
 
 Builds and starts the local containers, then runs the `langfuse`-marked tests. Results appear in Langfuse under **Experiments**.
+
+Needs `make langfuse-port-forward-prod` running in another terminal, and `.env.dev` with `LANGFUSE_HOST=http://localhost:3000` and the `dev` project's keys (see [Langfuse → First-time setup, step 7](#first-time-setup)). `make unit-tests` starts the dev containers itself.
 ```bash
 make unit-tests CUSTOMER_NAME=bnf
 ```
@@ -1368,6 +1376,8 @@ KUBECONFIG=scripts/terraform/azure/outputs/dev.kubeconfig kubectl get events -n 
 - The E2E targets test the frontend **from GitHub** (`FE_BRANCH`), not your local `dsl_bot_frontend` checkout. Unpushed frontend changes are not tested.
 - A local frontend cannot test the prod backend (prod APIM CORS allows only `https://baas.dsl.unibe.ch`).
 - `default` has no search index; use `bnf` for anything that asks a question.
+
+</details>
 
 ## Run the demo
 <details>
