@@ -104,13 +104,15 @@ compose-up-dev:
 	@echo $@
 	@ENV=dev; \
 	. ./.env.$${ENV}; \
-	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} docker compose --project-name dsl-bot-backend-$${ENV} up -d
+	LANGFUSE_HOST_DOCKER=$$(printf '%s' "$${LANGFUSE_HOST:-}" | sed -e 's#//localhost#//host.docker.internal#' -e 's#//127\.0\.0\.1#//host.docker.internal#'); \
+	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} LANGFUSE_HOST_DOCKER="$$LANGFUSE_HOST_DOCKER" docker compose --project-name dsl-bot-backend-$${ENV} up -d
 
 compose-up-prod:
 	@echo $@
 	@ENV=prod; \
 	. ./.env.$${ENV}; \
-	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} docker compose --project-name dsl-bot-backend-$${ENV} up -d
+	LANGFUSE_HOST_DOCKER=$$(printf '%s' "$${LANGFUSE_HOST:-}" | sed -e 's#//localhost#//host.docker.internal#' -e 's#//127\.0\.0\.1#//host.docker.internal#'); \
+	ENV=$${ENV} VERSION=$(VERSION) AZURE_CONTAINER_REGISTRY_LOGIN_SERVER=$${AZURE_CONTAINER_REGISTRY_LOGIN_SERVER} LANGFUSE_HOST_DOCKER="$$LANGFUSE_HOST_DOCKER" docker compose --project-name dsl-bot-backend-$${ENV} up -d
 
 compose-down-dev:
 	@echo $@
@@ -438,6 +440,16 @@ help:
 	@echo "  make aks-status-dev     # show whether the dev cluster is running"
 	@echo "  make aks-stop-dev       # stop the dev cluster (releases node VMs)"
 	@echo "  make aks-start-dev      # start it, wait for pods, check LoadBalancer IP and APIM"
+	@echo "\nSelf-hosted Langfuse (prod cluster, see README → Langfuse):"
+	@echo "  make langfuse-secrets-prod        # create/update Kubernetes secrets"
+	@echo "  make langfuse-clickhouse-prod     # deploy single-node ClickHouse"
+	@echo "  make langfuse-install-prod LANGFUSE_AZURE_AD_CLIENT_ID=...  # install/upgrade Langfuse"
+	@echo "  make langfuse-backups-prod        # install nightly backup CronJobs"
+	@echo "  make langfuse-backup-now-prod     # run both backups now"
+	@echo "  make langfuse-list-backups-prod   # list backups in Blob"
+	@echo "  make langfuse-restore-test-prod CLICKHOUSE_BACKUP=... POSTGRES_BACKUP=...  # restore test, live data untouched"
+	@echo "  make langfuse-port-forward-prod   # open the UI at http://localhost:3000"
+	@echo "  make langfuse-status-prod         # pods, disks, backup jobs"
 	@echo "\nGlobal workspace (never destroy):"
 	@echo "  make terraform-plan-global   # plan shared Storage & ACR"
 	@echo "  make terraform-apply-global  # apply shared Storage & ACR"
@@ -463,7 +475,8 @@ az-get-tenant-id:
 # Resource providers used by the terraform modules; required once per subscription.
 AZ_REQUIRED_PROVIDERS := Microsoft.Resources Microsoft.Storage Microsoft.ContainerRegistry \
 	Microsoft.KeyVault Microsoft.ContainerService Microsoft.CognitiveServices \
-	Microsoft.Search Microsoft.ApiManagement Microsoft.Network Microsoft.Authorization
+	Microsoft.Search Microsoft.ApiManagement Microsoft.Network Microsoft.Authorization \
+	Microsoft.DBforPostgreSQL
 
 az-register-providers:
 	@echo "Registering required resource providers on the current subscription..."
@@ -977,6 +990,102 @@ aks-check-dev: aks-require-dev
 	done; \
 	echo "ERROR: $$BACKEND_URL/health did not answer. Check the API pods and APIM." >&2; \
 	exit 1
+
+
+# ---- Self-hosted Langfuse on the prod cluster (DSLBOT-62) ----
+# Not exposed outside the cluster: open it with `make langfuse-port-forward-prod`.
+# Azure resources (Postgres, storage, node pool) come from Terraform (the `langfuse` block in prod.tfvars).
+LANGFUSE_NAMESPACE          ?= langfuse
+LANGFUSE_CHART_REPO         ?= https://langfuse.github.io/langfuse-k8s
+LANGFUSE_CHART_VERSION      ?= 2.4.0
+LANGFUSE_AZURE_AD_CLIENT_ID ?=
+LANGFUSE_PORT               ?= 3000
+LANGFUSE_KUBECONFIG         := $(TF_DIR)/outputs/prod.kubeconfig
+LANGFUSE_TF_OUT              = $(TF) -chdir=$(TF_DIR) output -raw
+
+.PHONY: langfuse-require-prod langfuse-secrets-prod langfuse-clickhouse-prod langfuse-install-prod \
+	langfuse-backups-prod langfuse-backup-now-prod langfuse-list-backups-prod langfuse-restore-test-prod \
+	langfuse-port-forward-prod langfuse-status-prod
+
+langfuse-require-prod:
+	@test -f "$(LANGFUSE_KUBECONFIG)" || { echo "ERROR: $(LANGFUSE_KUBECONFIG) not found. Run 'make kubeconfig-prod' first." >&2; exit 1; }
+	@$(TF) -chdir=$(TF_DIR) workspace select prod >/dev/null 2>&1 || { echo "ERROR: Terraform workspace 'prod' not found." >&2; exit 1; }
+	@test -n "$$($(LANGFUSE_TF_OUT) langfuse_postgres_host 2>/dev/null)" || \
+		{ echo "ERROR: no Langfuse Terraform outputs. Add the langfuse block to prod.tfvars (see prod.tfvars.example), then make terraform-plan-prod / terraform-apply-prod." >&2; exit 1; }
+
+# Creates/updates Secret langfuse-secrets and ConfigMap langfuse-azure. First run needs
+# LANGFUSE_AZURE_AD_CLIENT_SECRET in the environment (the Entra app's client secret value).
+langfuse-secrets-prod: langfuse-require-prod
+	@KUBECONFIG="$(LANGFUSE_KUBECONFIG)" NAMESPACE="$(LANGFUSE_NAMESPACE)" \
+	POSTGRES_HOST="$$($(LANGFUSE_TF_OUT) langfuse_postgres_host)" \
+	POSTGRES_USER="$$($(LANGFUSE_TF_OUT) langfuse_postgres_user)" \
+	POSTGRES_DATABASE="$$($(LANGFUSE_TF_OUT) langfuse_postgres_database)" \
+	POSTGRES_PASSWORD="$$($(LANGFUSE_TF_OUT) langfuse_postgres_password)" \
+	STORAGE_ACCOUNT_NAME="$$($(LANGFUSE_TF_OUT) langfuse_storage_account_name)" \
+	STORAGE_ACCOUNT_KEY="$$($(LANGFUSE_TF_OUT) langfuse_storage_account_key)" \
+	BACKUP_CONTAINER="$$($(LANGFUSE_TF_OUT) langfuse_backup_container)" \
+	./scripts/langfuse/create-secrets.sh
+
+langfuse-clickhouse-prod: langfuse-require-prod
+	@export KUBECONFIG="$(LANGFUSE_KUBECONFIG)"; \
+	kubectl apply -f scripts/langfuse/clickhouse.yaml && \
+	kubectl rollout status statefulset/langfuse-clickhouse -n $(LANGFUSE_NAMESPACE) --timeout=10m
+
+langfuse-install-prod: langfuse-require-prod
+	@test -n "$(LANGFUSE_AZURE_AD_CLIENT_ID)" || { echo "ERROR: set LANGFUSE_AZURE_AD_CLIENT_ID (Entra app's Application (client) ID)." >&2; exit 1; }
+	@TENANT_ID=$$(az account show --query tenantId -o tsv) || exit 1; \
+	STORAGE_ACCOUNT_NAME="$$($(LANGFUSE_TF_OUT) langfuse_storage_account_name)"; \
+	POSTGRES_HOST="$$($(LANGFUSE_TF_OUT) langfuse_postgres_host)"; \
+	echo "Installing Langfuse chart $(LANGFUSE_CHART_VERSION) into namespace $(LANGFUSE_NAMESPACE)..."; \
+	KUBECONFIG="$(LANGFUSE_KUBECONFIG)" helm upgrade --install langfuse langfuse \
+		--repo $(LANGFUSE_CHART_REPO) --version $(LANGFUSE_CHART_VERSION) \
+		--namespace $(LANGFUSE_NAMESPACE) \
+		--values scripts/langfuse/values-prod.yaml \
+		--set-string postgresql.host="$$POSTGRES_HOST" \
+		--set-string s3.accessKeyId.value="$$STORAGE_ACCOUNT_NAME" \
+		--set-string s3.endpoint="https://$$STORAGE_ACCOUNT_NAME.blob.core.windows.net" \
+		--set-string langfuse.auth.providers.azureAd.clientId="$(LANGFUSE_AZURE_AD_CLIENT_ID)" \
+		--set-string langfuse.auth.providers.azureAd.tenantId="$$TENANT_ID" \
+		--wait --timeout 15m
+
+langfuse-backups-prod: langfuse-require-prod
+	@KUBECONFIG="$(LANGFUSE_KUBECONFIG)" kubectl apply -f scripts/langfuse/backup-cronjobs.yaml
+
+# Runs both backup CronJobs now and waits for them.
+langfuse-backup-now-prod: langfuse-require-prod
+	@export KUBECONFIG="$(LANGFUSE_KUBECONFIG)"; TS=$$(date -u +%Y%m%d%H%M); \
+	for J in clickhouse postgres; do \
+		kubectl create job "langfuse-$$J-backup-manual-$$TS" --from=cronjob/langfuse-$$J-backup -n $(LANGFUSE_NAMESPACE) || exit 1; \
+	done; \
+	for J in clickhouse postgres; do \
+		kubectl wait --for=condition=complete "job/langfuse-$$J-backup-manual-$$TS" -n $(LANGFUSE_NAMESPACE) --timeout=30m || { kubectl logs "job/langfuse-$$J-backup-manual-$$TS" -n $(LANGFUSE_NAMESPACE) --all-containers; exit 1; }; \
+		kubectl logs "job/langfuse-$$J-backup-manual-$$TS" -n $(LANGFUSE_NAMESPACE) --all-containers; \
+	done
+
+langfuse-list-backups-prod: langfuse-require-prod
+	@az storage blob list --only-show-errors \
+		--account-name "$$($(LANGFUSE_TF_OUT) langfuse_storage_account_name)" \
+		--account-key "$$($(LANGFUSE_TF_OUT) langfuse_storage_account_key)" \
+		--container-name "$$($(LANGFUSE_TF_OUT) langfuse_backup_container)" \
+		--query "[?ends_with(name, '.dump') || ends_with(name, '.backup')].{name:name, created:properties.creationTime}" -o table
+
+# Restores a backup into separate test databases, compares row counts, drops them. Live data is not touched.
+# make langfuse-restore-test-prod CLICKHOUSE_BACKUP=clickhouse/2026-12-11T0100 POSTGRES_BACKUP=postgres/2026-12-11T0130.dump
+langfuse-restore-test-prod: langfuse-require-prod
+	@{ test -n "$(CLICKHOUSE_BACKUP)" && test -n "$(POSTGRES_BACKUP)"; } || { echo "ERROR: set CLICKHOUSE_BACKUP and POSTGRES_BACKUP (see make langfuse-list-backups-prod)." >&2; exit 1; }
+	@export KUBECONFIG="$(LANGFUSE_KUBECONFIG)"; JOB=langfuse-restore-test-$$(date -u +%Y%m%d%H%M); \
+	sed -e "s|__JOB_NAME__|$$JOB|" -e "s|__CLICKHOUSE_BACKUP__|$(CLICKHOUSE_BACKUP)|g" -e "s|__POSTGRES_BACKUP__|$(POSTGRES_BACKUP)|g" \
+		scripts/langfuse/restore-test-job.yaml | kubectl apply -f - || exit 1; \
+	kubectl wait --for=condition=complete "job/$$JOB" -n $(LANGFUSE_NAMESPACE) --timeout=60m; RC=$$?; \
+	kubectl logs "job/$$JOB" -n $(LANGFUSE_NAMESPACE) --all-containers; \
+	exit $$RC
+
+langfuse-port-forward-prod: langfuse-require-prod
+	@echo "Langfuse UI: http://localhost:$(LANGFUSE_PORT)  (Ctrl+C to stop)"
+	@KUBECONFIG="$(LANGFUSE_KUBECONFIG)" kubectl port-forward -n $(LANGFUSE_NAMESPACE) svc/langfuse-web $(LANGFUSE_PORT):3000
+
+langfuse-status-prod: langfuse-require-prod
+	@KUBECONFIG="$(LANGFUSE_KUBECONFIG)" kubectl get pods,pvc,cronjobs,jobs -n $(LANGFUSE_NAMESPACE) -o wide
 
 
 download-user-logs:

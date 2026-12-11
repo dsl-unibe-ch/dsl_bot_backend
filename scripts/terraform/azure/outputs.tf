@@ -145,3 +145,30 @@ output "apim_public_ip_addresses" {
   value       = try(module.api_management[0].apim_public_ip_addresses, null)
   description = "Public IP addresses for the APIM gateway"
 }
+# --- Langfuse (null in workspaces where var.langfuse is null) ---
+output "langfuse_postgres_host" {
+  value = one(module.langfuse[*].postgres_host)
+}
+output "langfuse_postgres_database" {
+  value = one(module.langfuse[*].postgres_database)
+}
+output "langfuse_postgres_user" {
+  value = one(module.langfuse[*].postgres_admin_login)
+}
+output "langfuse_postgres_password" {
+  value     = one(module.langfuse[*].postgres_admin_password)
+  sensitive = true
+}
+output "langfuse_storage_account_name" {
+  value = one(module.langfuse[*].storage_account_name)
+}
+output "langfuse_storage_account_key" {
+  value     = one(module.langfuse[*].storage_account_key)
+  sensitive = true
+}
+output "langfuse_events_container" {
+  value = one(module.langfuse[*].events_container)
+}
+output "langfuse_backup_container" {
+  value = one(module.langfuse[*].backup_container)
+}

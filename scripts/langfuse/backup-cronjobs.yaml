@@ -1,0 +1,140 @@
+# Nightly Langfuse backups to Blob storage (DSLBOT-62).
+#   clickhouse/<timestamp>/        ClickHouse BACKUP of database `default`
+#   postgres/<timestamp>.dump      pg_dump (custom format) of database `langfuse`
+# Old backups are deleted by the storage lifecycle rule in Terraform (langfuse.backup_retention_days in prod.tfvars).
+# Uses the `langfuse-secrets` Secret and `langfuse-azure` ConfigMap (make langfuse-secrets-prod).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: langfuse-clickhouse-backup
+  namespace: langfuse
+spec:
+  schedule: "0 1 * * *" # 01:00 UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            workload: langfuse
+          tolerations:
+            - key: workload
+              operator: Equal
+              value: langfuse
+              effect: NoSchedule
+          containers:
+            - name: backup
+              image: clickhouse/clickhouse-server:26.8.36.3 # same version as the server, for clickhouse-client
+              command: ["/bin/bash", "-ec"]
+              args:
+                - |
+                  TS=$(date -u +%Y-%m-%dT%H%M)
+                  CONN="DefaultEndpointsProtocol=https;AccountName=${STORAGE_ACCOUNT_NAME};AccountKey=${STORAGE_ACCOUNT_KEY};EndpointSuffix=core.windows.net"
+                  echo "Backing up ClickHouse database 'default' to ${BACKUP_CONTAINER}/clickhouse/${TS}"
+                  clickhouse-client --host langfuse-clickhouse --user default --password "${CLICKHOUSE_PASSWORD}" \
+                    --query "BACKUP DATABASE default TO AzureBlobStorage('${CONN}', '${BACKUP_CONTAINER}', 'clickhouse/${TS}')"
+                  echo "Done."
+              env:
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: langfuse-secrets, key: clickhouse-password }
+                - name: STORAGE_ACCOUNT_KEY
+                  valueFrom:
+                    secretKeyRef: { name: langfuse-secrets, key: storage-account-key }
+                - name: STORAGE_ACCOUNT_NAME
+                  valueFrom:
+                    configMapKeyRef: { name: langfuse-azure, key: storage-account-name }
+                - name: BACKUP_CONTAINER
+                  valueFrom:
+                    configMapKeyRef: { name: langfuse-azure, key: backup-container }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits: { memory: 512Mi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: langfuse-postgres-backup
+  namespace: langfuse
+spec:
+  schedule: "30 1 * * *" # 01:30 UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            workload: langfuse
+          tolerations:
+            - key: workload
+              operator: Equal
+              value: langfuse
+              effect: NoSchedule
+          volumes:
+            - name: dump
+              emptyDir: {}
+          initContainers:
+            - name: pg-dump
+              image: postgres:16-alpine # must match the server's major version (langfuse.postgres_version in prod.tfvars)
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  echo "Dumping database ${PGDATABASE} from ${PGHOST}"
+                  pg_dump --format=custom --no-owner --file=/dump/langfuse.dump
+                  ls -l /dump
+              env:
+                - name: PGHOST
+                  valueFrom:
+                    configMapKeyRef: { name: langfuse-azure, key: postgres-host }
+                - name: PGUSER
+                  valueFrom:
+                    configMapKeyRef: { name: langfuse-azure, key: postgres-user }
+                - name: PGDATABASE
+                  valueFrom:
+                    configMapKeyRef: { name: langfuse-azure, key: postgres-database }
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: langfuse-secrets, key: postgres-password }
+                - name: PGSSLMODE
+                  value: require
+              volumeMounts:
+                - { name: dump, mountPath: /dump }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits: { memory: 1Gi }
+          containers:
+            - name: upload
+              image: mcr.microsoft.com/azure-cli:2.90.0
+              command: ["/bin/bash", "-ec"]
+              args:
+                - |
+                  TS=$(date -u +%Y-%m-%dT%H%M)
+                  echo "Uploading to ${BACKUP_CONTAINER}/postgres/${TS}.dump"
+                  az storage blob upload --only-show-errors \
+                    --account-name "${STORAGE_ACCOUNT_NAME}" --account-key "${STORAGE_ACCOUNT_KEY}" \
+                    --container-name "${BACKUP_CONTAINER}" --name "postgres/${TS}.dump" \
+                    --file /dump/langfuse.dump
+                  echo "Done."
+              env:
+                - name: STORAGE_ACCOUNT_KEY
+                  valueFrom:
+                    secretKeyRef: { name: langfuse-secrets, key: storage-account-key }
+                - name: STORAGE_ACCOUNT_NAME
+                  valueFrom:
+                    configMapKeyRef: { name: langfuse-azure, key: storage-account-name }
+                - name: BACKUP_CONTAINER
+                  valueFrom:
+                    configMapKeyRef: { name: langfuse-azure, key: backup-container }
+              volumeMounts:
+                - { name: dump, mountPath: /dump }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits: { memory: 1Gi }
