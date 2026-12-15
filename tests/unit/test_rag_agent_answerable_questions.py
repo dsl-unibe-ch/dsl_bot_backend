@@ -152,8 +152,8 @@ def test_correctness_experiment(
         if e.name == "correctness"
     ]
 
-    if result.dataset_run_url:
-        print(f"\nLangfuse experiment: {result.dataset_run_url}")
+    if result.experiment_url:
+        print(f"\nLangfuse experiment: {result.experiment_url}")
 
     if scores:
         accuracy = sum(scores) / len(scores)

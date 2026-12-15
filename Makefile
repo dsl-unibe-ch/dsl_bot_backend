@@ -39,10 +39,17 @@ upload-customer-registry:
 		--manifest-container "$(CUSTOMER_REGISTRY_MANIFEST_CONTAINER)" \
 		--customer-container-prefix "$(CUSTOMER_REGISTRY_CONTAINER_PREFIX)"
 
+.PHONY: generate-assessment-dataset
 generate-assessment-dataset:
 	@echo $@
 	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \
 	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/generate_AI_assessment_dataset.py --customer-name $$CUSTOMER_NAME
+
+.PHONY: upload-ai-assessment-dataset
+upload-ai-assessment-dataset:
+	@echo $@
+	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \
+	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/upload_AI_dataset_to_langfuse.py --customer-name $$CUSTOMER_NAME
 
 .PHONY: upload-human-annotations
 upload-human-annotations:
@@ -152,7 +159,7 @@ push-image-prod:
 
 unit-tests: build-image-dev compose-down-dev compose-up-dev
 	@echo $@
-	@ENV=dev CUSTOMER_NAME=$${CUSTOMER_NAME:-} PYTHONPATH=$(shell pwd) pytest -v -m langfuse tests/unit/
+	@ENV=dev CUSTOMER_NAME=$${CUSTOMER_NAME:-} PYTHONPATH=$(shell pwd) REDIS_HOST=localhost pytest -v -m langfuse tests/unit/
 
 
 # ---- E2E Testing with Local FE and BE ----
