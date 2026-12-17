@@ -14,7 +14,7 @@ from uuid import NAMESPACE_URL, uuid5
 import pandas as pd
 from dotenv import dotenv_values
 from langfuse import Langfuse
-from langfuse.api import DatasetStatus, NotFoundError
+from langfuse.api import NotFoundError
 
 from tests.dataset_config import (
     generated_human_annotations_path,
@@ -50,42 +50,31 @@ def extract_cases(
     return cases
 
 
-def _archive_removed_items(
+def _delete_removed_items(
     client: Langfuse, dataset_name: str, keep_ids: set[str]
 ) -> int:
-    """Archive active items that are no longer in the source workbook.
-
-    Items are archived, not deleted, so earlier experiment runs stay readable.
-    """
-    archived = 0
+    """Delete items that are no longer in the source workbook."""
+    stale = []
     page = 1
     while True:
         response = client.api.dataset_items.list(
             dataset_name=dataset_name, page=page, limit=100
         )
-        for item in response.data:
-            if item.id in keep_ids or item.status == DatasetStatus.ARCHIVED:
-                continue
-            client.create_dataset_item(
-                dataset_name=dataset_name,
-                id=item.id,
-                input=item.input,
-                expected_output=item.expected_output,
-                metadata=item.metadata,
-                status=DatasetStatus.ARCHIVED,
-            )
-            LOGGER.info("Archived item %s (no longer in source).", item.input)
-            archived += 1
+        stale += [item for item in response.data if item.id not in keep_ids]
         if page >= response.meta.total_pages:
-            return archived
+            break
         page += 1
+    for item in stale:
+        client.api.dataset_items.delete(item.id)
+        LOGGER.info("Deleted item %s (no longer in source).", item.input)
+    return len(stale)
 
 
 def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> None:
-    """Make the Langfuse dataset match the source.
+    """Make the Langfuse dataset match the source workbook.
 
     Stable IDs make reruns update items instead of duplicating them; items that
-    left the source are archived.
+    are no longer in the workbook are deleted.
     """
     env_name = os.environ.get("ENV", "dev")
     values = {**dotenv_values(REPO_ROOT / f".env.{env_name}"), **os.environ}
@@ -115,7 +104,6 @@ def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> Non
             client.create_dataset_item(
                 dataset_name=dataset_name,
                 id=item_id,
-                status=DatasetStatus.ACTIVE,
                 input={
                     "question": case["question"],
                     "question_id": case["question_id"],
@@ -126,14 +114,14 @@ def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> Non
                 },
                 metadata={"question_id": case["question_id"]},
             )
-        archived = _archive_removed_items(client, dataset_name, keep_ids)
+        deleted = _delete_removed_items(client, dataset_name, keep_ids)
     finally:
         client.shutdown()
     LOGGER.info(
-        "Uploaded %d cases to Langfuse dataset %r, archived %d.",
+        "Uploaded %d cases to Langfuse dataset %r, deleted %d.",
         len(cases),
         dataset_name,
-        archived,
+        deleted,
     )
 
 
