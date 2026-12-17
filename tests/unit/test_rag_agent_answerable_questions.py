@@ -1,8 +1,7 @@
-"""Test RAG agent correctness on answerable questions via Langfuse experiment."""
+"""Test RAG agent correctness on each suite in CORRECTNESS_SUITES (Langfuse)."""
 
 import os
 from collections.abc import Callable
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -11,8 +10,8 @@ from langfuse import get_client as get_langfuse_client
 from langfuse.experiment import Evaluation
 
 from app.config import settings
-from tests.conftest import invoke_agent
-from tests.dataset_config import langfuse_answerable_dataset_name
+from tests.conftest import experiment_run_name, invoke_agent
+from tests.dataset_config import CORRECTNESS_SUITES
 
 _CUSTOMER_GUIDELINES: dict[str, str] = {
     "bnf": (
@@ -82,29 +81,26 @@ def prompt() -> str:
 
 
 @pytest.mark.langfuse
+@pytest.mark.parametrize("suite", list(CORRECTNESS_SUITES))
 def test_correctness_experiment(
+    suite: str,
     correctness_evaluator: Callable[..., Any],
     judge_model: AzureChatOpenAI,  # noqa: ARG001
     prompt: str,  # noqa: ARG001
 ) -> None:
-    """Run answerable-question correctness as a Langfuse experiment."""
+    """Run one correctness suite as a Langfuse experiment."""
     customer = os.environ.get("CUSTOMER_NAME", "").strip() or settings.FALLBACK_CUSTOMER_ID
-    dataset_name = langfuse_answerable_dataset_name(customer)
+    dataset_name = CORRECTNESS_SUITES[suite]["dataset_name"](customer)
+    min_accuracy = CORRECTNESS_SUITES[suite]["min_accuracy"]
     langfuse = get_langfuse_client()
 
     try:
         dataset = langfuse.get_dataset(dataset_name)
     except Exception as exc:
-        pytest.skip(
-            f"Could not load Langfuse dataset '{dataset_name}': {exc}\n"
-            f"Run: make generate-assessment-dataset CUSTOMER_NAME={customer}"
-        )
+        pytest.skip(f"Could not load Langfuse dataset '{dataset_name}': {exc}")
 
     if not dataset.items:
-        pytest.skip(
-            f"Langfuse dataset '{dataset_name}' is empty. "
-            f"Run: make generate-assessment-dataset CUSTOMER_NAME={customer}"
-        )
+        pytest.skip(f"Langfuse dataset '{dataset_name}' is empty.")
 
     def task(*, item, **_kwargs) -> dict:  # type: ignore[misc]
         question = item.input["question"]
@@ -136,10 +132,9 @@ def test_correctness_experiment(
             comment=result.get("comment"),
         )
 
-    run_name = f"pytest-{datetime.now().strftime('%Y-%m-%dT%H-%M-%S')}"
     result = langfuse.run_experiment(
         name=dataset_name,
-        run_name=run_name,
+        run_name=experiment_run_name(),
         data=dataset.items,
         task=task,
         evaluators=[evaluator_correctness],
@@ -157,9 +152,13 @@ def test_correctness_experiment(
 
     if scores:
         accuracy = sum(scores) / len(scores)
-        if accuracy < 0.7:
+        print(  # noqa: T201
+            f"\n{suite} correctness: {accuracy:.1%} "
+            f"({int(sum(scores))}/{len(scores)})"
+        )
+        if min_accuracy is not None and accuracy < min_accuracy:
             pytest.fail(
-                f"Correctness accuracy {accuracy:.1%} < 70% threshold "
+                f"Correctness accuracy {accuracy:.1%} < {min_accuracy:.0%} threshold "
                 f"({int(sum(scores))}/{len(scores)} correct)",
                 pytrace=False,
             )

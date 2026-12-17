@@ -98,3 +98,23 @@ def langfuse_regression_dataset_name(customer_name: str) -> str:
 def langfuse_answerable_dataset_name(customer_name: str) -> str:
     """Return the Langfuse dataset name for answerable Q&A."""
     return f"{customer_name}_answerable_questions"
+
+
+def langfuse_human_annotated_dataset_name(customer_name: str) -> str:
+    """Return the Langfuse dataset name for human-annotated Q&A."""
+    return f"{customer_name}_human_annotated"
+
+
+# Correctness suites: question -> agent answer -> LLM judge vs groundtruth_answer.
+# Each entry becomes one case of tests/unit/test_rag_agent_answerable_questions.py.
+# min_accuracy None means the suite is measured but never fails the test run.
+CORRECTNESS_SUITES: dict[str, dict] = {
+    "answerable": {
+        "dataset_name": langfuse_answerable_dataset_name,
+        "min_accuracy": 0.7,
+    },
+    "human_annotated": {
+        "dataset_name": langfuse_human_annotated_dataset_name,
+        "min_accuracy": None,
+    },
+}

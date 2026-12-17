@@ -19,11 +19,11 @@ from langfuse.api import NotFoundError
 from tests.dataset_config import (
     generated_human_annotations_path,
     human_annotations_source_path,
+    langfuse_human_annotated_dataset_name,
 )
 
 LOGGER = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DATASET_NAME = "human_annotated_dataset"
 REQUIRED_COLUMNS = ("Question/Prompt", "Question ID", "Expected Answer")
 
 
@@ -114,7 +114,7 @@ def main() -> None:
         output.write("\n")
     LOGGER.info("Wrote %d cases to %s.", len(cases), output_path)
     if cases:
-        upload_to_langfuse(cases, DEFAULT_DATASET_NAME)
+        upload_to_langfuse(cases, langfuse_human_annotated_dataset_name(customer_name))
     else:
         LOGGER.warning("No reference answers available; nothing uploaded.")
 

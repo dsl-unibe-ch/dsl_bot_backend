@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from datetime import UTC, datetime
 
 import pytest
 from langchain_openai import AzureChatOpenAI
@@ -13,7 +12,7 @@ from langfuse import get_client
 from langfuse.experiment import Evaluation
 
 from app.config import settings
-from tests.conftest import invoke_agent
+from tests.conftest import experiment_run_name, invoke_agent
 from tests.dataset_config import langfuse_regression_dataset_name
 
 CLASSIFIER_PROMPT_NAME = os.getenv(
@@ -142,10 +141,9 @@ def test_regression_experiment(judge_model: AzureChatOpenAI) -> None:
             )
         ]
 
-    run_name = f"pytest-{datetime.now(UTC).strftime('%Y-%m-%dT%H-%M-%S')}"
     result = langfuse.run_experiment(
         name=dataset_name,
-        run_name=run_name,
+        run_name=experiment_run_name(),
         data=dataset.items,
         task=task,
         evaluators=[evaluator_scope, evaluator_language, evaluator_retrieval],
