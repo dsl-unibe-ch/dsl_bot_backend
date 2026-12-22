@@ -9,13 +9,13 @@ import json
 import logging
 import os
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
 
 import pandas as pd
 from dotenv import dotenv_values
 from langfuse import Langfuse
 from langfuse.api import NotFoundError
 
+from scripts.assessment_data.langfuse_sync import delete_removed_items, stable_item_id
 from tests.dataset_config import (
     generated_human_annotations_path,
     human_annotations_source_path,
@@ -50,26 +50,6 @@ def extract_cases(
     return cases
 
 
-def _delete_removed_items(
-    client: Langfuse, dataset_name: str, keep_ids: set[str]
-) -> int:
-    """Delete items that are no longer in the source workbook."""
-    stale = []
-    page = 1
-    while True:
-        response = client.api.dataset_items.list(
-            dataset_name=dataset_name, page=page, limit=100
-        )
-        stale += [item for item in response.data if item.id not in keep_ids]
-        if page >= response.meta.total_pages:
-            break
-        page += 1
-    for item in stale:
-        client.api.dataset_items.delete(item.id)
-        LOGGER.info("Deleted item %s (no longer in source).", item.input)
-    return len(stale)
-
-
 def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> None:
     """Make the Langfuse dataset match the source workbook.
 
@@ -94,12 +74,7 @@ def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> Non
             )
         keep_ids: set[str] = set()
         for case in cases:
-            item_id = str(
-                uuid5(
-                    NAMESPACE_URL,
-                    json.dumps([dataset_name, case["question_id"]], ensure_ascii=False),
-                ),
-            )
+            item_id = stable_item_id(dataset_name, case["question_id"])
             keep_ids.add(item_id)
             client.create_dataset_item(
                 dataset_name=dataset_name,
@@ -114,7 +89,7 @@ def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> Non
                 },
                 metadata={"question_id": case["question_id"]},
             )
-        deleted = _delete_removed_items(client, dataset_name, keep_ids)
+        deleted = delete_removed_items(client, dataset_name, keep_ids)
     finally:
         client.shutdown()
     LOGGER.info(

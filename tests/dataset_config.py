@@ -13,6 +13,8 @@ TESTS_DATA_DIR = Path("tests/data")
 RAW_DIR = TESTS_DATA_DIR / "raw"
 PROCESSED_DIR = TESTS_DATA_DIR / "processed"
 DOWNLOADED_PROD_LOGS_DIR = TESTS_DATA_DIR / "downloaded_prod_logs"
+LANGFUSE_DATASETS_DIR = TESTS_DATA_DIR / "langfuse_datasets"
+LANGFUSE_EXPERIMENTS_DIR = TESTS_DATA_DIR / "langfuse_experiments"
 
 # Source workbook for the assessment dataset generator
 SOURCE_WORKBOOK_FILENAME = "data_overview_ver4.xlsx"
