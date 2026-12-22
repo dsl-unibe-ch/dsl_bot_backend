@@ -9,21 +9,21 @@ import json
 import logging
 import os
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
 
 import pandas as pd
 from dotenv import dotenv_values
 from langfuse import Langfuse
 from langfuse.api import NotFoundError
 
+from scripts.assessment_data.langfuse_sync import delete_removed_items, stable_item_id
 from tests.dataset_config import (
     generated_human_annotations_path,
     human_annotations_source_path,
+    langfuse_human_annotated_dataset_name,
 )
 
 LOGGER = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DATASET_NAME = "human_annotated_dataset"
 REQUIRED_COLUMNS = ("Question/Prompt", "Question ID", "Expected Answer")
 
 
@@ -51,7 +51,11 @@ def extract_cases(
 
 
 def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> None:
-    """Upload cases with stable IDs so rerunning updates rather than duplicates."""
+    """Make the Langfuse dataset match the source workbook.
+
+    Stable IDs make reruns update items instead of duplicating them; items that
+    are no longer in the workbook are deleted.
+    """
     env_name = os.environ.get("ENV", "dev")
     values = {**dotenv_values(REPO_ROOT / f".env.{env_name}"), **os.environ}
     client = Langfuse(
@@ -68,13 +72,10 @@ def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> Non
                 name=dataset_name,
                 description="Human-annotated questions and expected answers.",
             )
+        keep_ids: set[str] = set()
         for case in cases:
-            item_id = str(
-                uuid5(
-                    NAMESPACE_URL,
-                    json.dumps([dataset_name, case["question_id"]], ensure_ascii=False),
-                ),
-            )
+            item_id = stable_item_id(dataset_name, case["question_id"])
+            keep_ids.add(item_id)
             client.create_dataset_item(
                 dataset_name=dataset_name,
                 id=item_id,
@@ -88,9 +89,15 @@ def upload_to_langfuse(cases: list[dict[str, object]], dataset_name: str) -> Non
                 },
                 metadata={"question_id": case["question_id"]},
             )
+        deleted = delete_removed_items(client, dataset_name, keep_ids)
     finally:
         client.shutdown()
-    LOGGER.info("Uploaded %d cases to Langfuse dataset %r.", len(cases), dataset_name)
+    LOGGER.info(
+        "Uploaded %d cases to Langfuse dataset %r, deleted %d.",
+        len(cases),
+        dataset_name,
+        deleted,
+    )
 
 
 def main() -> None:
@@ -114,7 +121,7 @@ def main() -> None:
         output.write("\n")
     LOGGER.info("Wrote %d cases to %s.", len(cases), output_path)
     if cases:
-        upload_to_langfuse(cases, DEFAULT_DATASET_NAME)
+        upload_to_langfuse(cases, langfuse_human_annotated_dataset_name(customer_name))
     else:
         LOGGER.warning("No reference answers available; nothing uploaded.")
 

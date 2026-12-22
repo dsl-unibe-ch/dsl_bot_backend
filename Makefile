@@ -57,6 +57,18 @@ upload-human-annotations:
 	@CUSTOMER_NAME=$${CUSTOMER_NAME:?Set CUSTOMER_NAME (e.g. make $@ CUSTOMER_NAME=bnf)} ; \
 	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/upload_human_annotations_to_langfuse.py --customer-name $$CUSTOMER_NAME
 
+.PHONY: download-langfuse-dataset
+download-langfuse-dataset:
+	@echo $@
+	@DATASET=$${DATASET:?Set DATASET (e.g. make $@ DATASET=bnf_human_annotated)} ; \
+	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/download_from_langfuse.py dataset "$$DATASET"
+
+.PHONY: download-langfuse-experiment
+download-langfuse-experiment:
+	@echo $@
+	@EXPERIMENT=$${EXPERIMENT:?Set EXPERIMENT to the run name (e.g. make $@ EXPERIMENT=6b5172f-2026-12-17T12-34-57)} ; \
+	ENV=dev PYTHONPATH=$(shell pwd) python scripts/assessment_data/download_from_langfuse.py experiment "$$EXPERIMENT"
+
 .PHONY: require-customer-name
 require-customer-name:
 	@test -n "$(strip $(CUSTOMER_NAME))" || { echo "ERROR: Set CUSTOMER_NAME to a registry customer ID (e.g. make run-demo CUSTOMER_NAME=bnf)"; exit 1; }
@@ -159,7 +171,7 @@ push-image-prod:
 
 unit-tests: build-image-dev compose-down-dev compose-up-dev
 	@echo $@
-	@ENV=dev CUSTOMER_NAME=$${CUSTOMER_NAME:-} PYTHONPATH=$(shell pwd) REDIS_HOST=localhost pytest -v -m langfuse tests/unit/
+	@ENV=dev CUSTOMER_NAME=$${CUSTOMER_NAME:-} PYTHONPATH=$(shell pwd) REDIS_HOST=localhost pytest -v -s -m langfuse tests/unit/ $(if $(SUITE),-k "$(SUITE)")
 
 
 # ---- E2E Testing with Local FE and BE ----

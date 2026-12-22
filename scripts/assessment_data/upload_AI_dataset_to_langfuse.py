@@ -7,6 +7,7 @@ import logging
 from langfuse._client.client import Langfuse as LangfuseClient
 
 from app.config import Settings
+from scripts.assessment_data.langfuse_sync import delete_removed_items, stable_item_id
 from tests.dataset_config import (
     generated_answerable_questions_path,
     langfuse_answerable_dataset_name,
@@ -22,7 +23,11 @@ def upload_to_langfuse(
     dataset_name: str,
     config: Settings,
 ) -> None:
-    """Upload answerable Q&A cases to a Langfuse dataset."""
+    """Make the Langfuse dataset match the saved JSONL.
+
+    The question text is the stable key: reruns update items instead of
+    duplicating them, and questions no longer in the file are deleted.
+    """
     langfuse = LangfuseClient(
         public_key=config.LANGFUSE_PUBLIC_KEY,
         secret_key=config.LANGFUSE_API_KEY,
@@ -37,9 +42,13 @@ def upload_to_langfuse(
     except Exception:
         logger.info("Langfuse dataset '%s' already exists, continuing...", dataset_name)
 
+    keep_ids: set[str] = set()
     for case in cases:
+        item_id = stable_item_id(dataset_name, case["question"])
+        keep_ids.add(item_id)
         langfuse.create_dataset_item(
             dataset_name=dataset_name,
+            id=item_id,
             input={"question": case["question"]},
             expected_output={"groundtruth_answer": case["groundtruth_answer"]},
             metadata={
@@ -47,8 +56,14 @@ def upload_to_langfuse(
                 "supporting_sources": case["supporting_sources"],
             },
         )
+    deleted = delete_removed_items(langfuse, dataset_name, keep_ids)
     langfuse.flush()
-    logger.info("Uploaded %d cases to Langfuse dataset '%s'", len(cases), dataset_name)
+    logger.info(
+        "Uploaded %d cases to Langfuse dataset '%s', deleted %d",
+        len(cases),
+        dataset_name,
+        deleted,
+    )
 
 
 

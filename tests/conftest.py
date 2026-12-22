@@ -2,8 +2,10 @@
 
 import json
 import os
+import subprocess
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +122,26 @@ def correctness_evaluator(
 ) -> Callable[..., dict[str, Any]]:
     """Provide the LLM-as-judge correctness evaluator."""
     return _make_judge_evaluator(judge_model, prompt)
+
+
+def experiment_run_name() -> str:
+    """Name a Langfuse experiment run after the commit it tests.
+
+    Format: <short sha>[-dirty]-<UTC timestamp>. "-dirty" marks uncommitted
+    changes, so such a run cannot be attributed to a single fix.
+    """
+
+    def git(*args: str) -> str:
+        return subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    sha = git("rev-parse", "--short", "HEAD")
+    dirty = "-dirty" if git("status", "--porcelain", "--untracked-files=no") else ""
+    return f"{sha}{dirty}-{datetime.now(UTC).strftime('%Y-%m-%dT%H-%M-%S')}"
 
 
 def invoke_agent(

@@ -240,6 +240,8 @@ There are three assessment datasets in Langfuse: a human-annotated dataset based
 
 Keep dataset files directly in `tests/data/<CUSTOMER_NAME>/` (downloaded user logs are stored separately as described below); they remain excluded from Git. Run the commands from the repository root with the virtual environment activated. Configure `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_API_KEY` (secret key), and `LANGFUSE_HOST` in `.env.dev` for uploads.
 
+An upload makes the Langfuse dataset match the local file: re-uploading updates items instead of duplicating them, and items no longer in the file are deleted, together with their results in earlier experiment runs.
+
 ### 1. Human-annotated dataset
 
 <details>
@@ -251,7 +253,9 @@ Manually curate the original Content Testing Excel and save the reviewed file as
 make upload-human-annotations CUSTOMER_NAME=bnf
 ```
 
-This saves `tests/data/<CUSTOMER_NAME>/human_annotations.json` and uploads the questions and expected answers to `human_annotated_dataset` on Langfuse.
+This saves `tests/data/<CUSTOMER_NAME>/human_annotations.json` and uploads the questions and expected answers to `<CUSTOMER_NAME>_human_annotated` on Langfuse. This dataset is used by `test_correctness_experiment[human_annotated]`.
+
+Keep only questions with a real expected answer in the curated workbook. Leave out questions whose expected answer is a template, a review comment, or depends on the current date (e.g. "which courses run next week"); they can never be scored.
 
 </details>
 
@@ -274,7 +278,7 @@ This command uses an LLM to generate questions and expected answers from the doc
 make upload-ai-assessment-dataset CUSTOMER_NAME=bnf
 ```
 
-Uploads to the Langfuse dataset:`<CUSTOMER_NAME>_answerable_questions` with `input.question`, `expected_output.groundtruth_answer`, and metadata containing `customer_name` and `supporting_sources`. This dataset is used by `test_rag_agent_answerable_questions.py`. See [Run the tests](#run-the-tests) for test execution instructions.
+Uploads to the Langfuse dataset:`<CUSTOMER_NAME>_answerable_questions` with `input.question`, `expected_output.groundtruth_answer`, and metadata containing `customer_name` and `supporting_sources`. This dataset is used by `test_correctness_experiment[answerable]`. See [Run the tests](#run-the-tests) for test execution instructions.
 
 </details>
 
@@ -291,7 +295,7 @@ ENV=dev make generate-chatbot-regression-cases CUSTOMER_NAME=bnf
 
 This command uses an LLM to generate behavioural test cases from the logged interactions, covering scope, language and retrieval. It saves `tests/data/<CUSTOMER_NAME>/regression_cases.jsonl` and automatically uploads the cases to the Langfuse dataset `<CUSTOMER_NAME>_regression_cases`.
 
-This dataset is used by `test_rag_routing_regression.py`. See [Run the tests](#run-the-tests) for test execution instructions.
+This dataset is used by `test_regression_experiment`. Until user data exists, the dataset is missing and the test is skipped. See [Run the tests](#run-the-tests) for test execution instructions.
 
 </details>
 
@@ -1262,11 +1266,23 @@ Builds and starts the local containers, then runs the `langfuse`-marked tests. R
 
 Needs `make langfuse-port-forward-prod` running in another terminal, and `.env.dev` with `LANGFUSE_HOST=http://localhost:3000` and the `dev` project's keys (see [Langfuse → First-time setup, step 7](#first-time-setup)). `make unit-tests` starts the dev containers itself.
 ```bash
-make unit-tests CUSTOMER_NAME=bnf
+make unit-tests CUSTOMER_NAME=bnf                         # all suites
+make unit-tests CUSTOMER_NAME=bnf SUITE=human_annotated   # one suite
 ```
-The Langfuse datasets must exist first:
-- `make generate-chatbot-regression-cases CUSTOMER_NAME=bnf`
-- `make generate-assessment-dataset CUSTOMER_NAME=bnf`
+The suites are the tests themselves: `pytest --collect-only -m langfuse tests/unit/` lists them. Correctness suites are declared in `CORRECTNESS_SUITES` in `tests/dataset_config.py`, each with its dataset and pass threshold (`None` = measure only, never fail).
+
+Each run is named `<commit>[-dirty]-<UTC time>`, so a run belongs to one commit; `-dirty` means uncommitted changes were tested. To measure a change, commit it, run the suite, and compare the run with the previous one in Langfuse.
+
+The Langfuse datasets must exist first (see [Assessment datasets](#assessment-datasets)):
+- `make upload-human-annotations CUSTOMER_NAME=bnf`
+- `make upload-ai-assessment-dataset CUSTOMER_NAME=bnf`
+- `make generate-chatbot-regression-cases CUSTOMER_NAME=bnf` (needs user data)
+
+To read a dataset or a run as an Excel file (saved under `tests/data/langfuse_datasets/` and `tests/data/langfuse_experiments/`, both excluded from Git):
+```bash
+make download-langfuse-dataset DATASET=bnf_human_annotated
+make download-langfuse-experiment EXPERIMENT=<run name, e.g. 3a4cb6f-2026-12-17T13-35-44>
+```
 
 ### 3. E2E: local frontend + local backend
 
